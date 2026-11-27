@@ -1,0 +1,20 @@
+[package]
+name = "rose-server"
+version = "0.1.0"
+edition = "2021"
+description = "Route-5 server binary: owns the adapter registration seam. The gRPC adapter registers against rose-core here; further adapters are further registrations, never core surgery."
+
+[[bin]]
+name = "rose5"
+path = "src/main.rs"
+
+[dependencies]
+rose-core = { path = "../rose-core" }
+rose-proto = { path = "../rose-proto" }
+tokio = { workspace = true }
+tonic = { workspace = true }
+tonic-health = { workspace = true }
+tonic-reflection = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }

@@ -1,0 +1,12 @@
+[package]
+name = "rose-proto"
+version = "0.1.0"
+edition = "2021"
+description = "Generated stubs for the rose.core.v1 contract (GRPC-SPEC §1). The .proto tree is the only contract source; stubs are build artefacts."
+
+[dependencies]
+tonic = { workspace = true }
+prost = { workspace = true }
+
+[build-dependencies]
+tonic-prost-build = "0.14"

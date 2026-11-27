@@ -1,0 +1,16 @@
+[package]
+name = "rose-core"
+version = "0.1.0"
+edition = "2021"
+description = "Route-5 owned core: engine glue over llama-cpp-2, seat manager, prompt machinery, decision engine. Transport-agnostic — adapters translate to and from this crate's domain types."
+
+[dependencies]
+llama-cpp-2 = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+minijinja = "3"
+sha2 = "0.10"
