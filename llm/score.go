@@ -48,7 +48,10 @@ type ScoreResponse struct {
 
 // ScoreField identifies a question and its allowed options for a decision head.
 // Spans index ScoreRequest.Segments; the runner maps them to token offsets.
-// Type is 0 for noul, 1 for choice, and 2 for score.
+// Type is 0 for noul, 1 for choice, and 2 for score. Since the b11556 pin,
+// llama.cpp decision models are scored through the server's native System
+// One endpoint instead (see ScoreSystemOne); Fields remains for in-process
+// runners such as MLX.
 type ScoreField struct {
 	Type     int      `json:"type"`
 	Question [2]int   `json:"question"`

@@ -58,7 +58,7 @@ keep working byte-for-byte.
   via `shouldUseHarmony` when a Go template contains harmony tags.
 - **Existing jinja in the tree.** No Go jinja library is vendored
   (`go.mod` has no gonja/pongo/minijinja binding). Jinja rendering
-  exists only inside llama.cpp (b11351), reached through the native
+  exists only inside llama.cpp (b11556), reached through the native
   path. HF directory imports already *read* `chat_template.jinja`
   (`create/metadata.go: readChatTemplateStrict`) for safetensors
   models, but GGUF creates had no equivalent intake.

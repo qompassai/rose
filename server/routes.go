@@ -962,10 +962,24 @@ func (s *Server) SystemOneHandler(c *gin.Context) {
 	if encoding == "" && (m.Config.Renderer == "tev1" || m.Config.Renderer == "clef" || m.Config.Renderer == "strands") {
 		encoding = m.Config.Renderer
 	}
-	compiled, err := decision.Compile(req, encoding)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
+	native := decision.NativeEncoding(encoding)
+	var compiled *decision.Compiled
+	if native && encoding != "clef" {
+		// Native types other than clef have no compiled form. Validate
+		// the request here so a rejection still happens before a runner
+		// is loaded; the server performs the remaining validation.
+		if err := decision.ValidateNative(req, encoding); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+	} else {
+		// For clef the compiled encoder stays the validator, and runners
+		// without a native endpoint consume the compiled request below.
+		compiled, err = decision.Compile(req, encoding)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
 	}
 	caps := []model.Capability{model.CapabilityDecision}
 	if len(req.Images) > 0 {
@@ -980,6 +994,42 @@ func (s *Server) SystemOneHandler(c *gin.Context) {
 	if !ok {
 		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("model %q does not support System One scoring; use a local decision model with a scoring-capable runner", req.Model)})
 		return
+	}
+	if native {
+		if systemOne, ok := r.(llm.SystemOneScorer); ok {
+			questions, err := json.Marshal(req.Questions)
+			if err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				return
+			}
+			result, err := systemOne.ScoreSystemOne(c.Request.Context(), llm.SystemOneRequest{State: req.State, Questions: questions, Images: req.Images})
+			if err != nil {
+				s.sched.expireRunnersForRuntimeOOM(m, err)
+				status := http.StatusInternalServerError
+				var statusErr api.StatusError
+				if errors.As(err, &statusErr) {
+					status = statusErr.StatusCode
+				}
+				c.JSON(status, gin.H{"error": err.Error()})
+				return
+			}
+			response, err := decision.AnswerSystemOne(req, result)
+			if err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				return
+			}
+			c.JSON(http.StatusOK, response)
+			return
+		}
+		if compiled == nil {
+			// The runner has no native System One endpoint and this
+			// encoding has no compiled form to fall back to.
+			c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("model %q does not support System One scoring; use a local decision model with a scoring-capable runner", req.Model)})
+			return
+		}
+		// Otherwise the runner has no native endpoint (for example an
+		// in-process MLX runner) and consumes the compiled request
+		// prepared above through the compiled path below.
 	}
 	if err := compiled.Render(func(messages []api.Message) (string, error) {
 		if m.System != "" {
