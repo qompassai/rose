@@ -27,6 +27,13 @@ message ChatRequest {
   // For FORMAT_JSON_SCHEMA: the JSON Schema the output must match,
   // carried as JSON text (consumed by json_schema_to_grammar).
   string format_schema_json = 8;
+  // Thinking control (the /api/chat surface carries it): unset =
+  // the model's default; explicit false disables thinking where
+  // the template supports the switch. (String effort levels are a
+  // future addition; v1 carries the boolean.) Field 16 sits
+  // outside the originally reserved range so the tree's own
+  // breaking gate stays green.
+  optional bool think = 16;
   reserved 9 to 15;
 }
 

@@ -87,6 +87,11 @@ enum DoneReason {
   DONE_REASON_LENGTH = 2;
   DONE_REASON_TOOL_CALLS = 3;
   DONE_REASON_UNLOAD = 4;
+  // The load-check answer: an empty chat / empty prompt loads the
+  // seat and generates nothing (build-time addition to the §1.3
+  // sketch; evidence: replay corpus cases a02/a12, whose recorded
+  // done_reason is "load").
+  DONE_REASON_LOAD = 5;
 }
 
 enum Format {
