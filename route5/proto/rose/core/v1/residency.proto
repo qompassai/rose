@@ -1,0 +1,61 @@
+syntax = "proto3";
+
+package rose.core.v1;
+
+// ResidencyService (GRPC-SPEC §3.4): the seat manager's control
+// surface. These are operator surfaces: served on the UDS listener;
+// on TCP they require the listener's admin flag (§3.4, as specced).
+service ResidencyService {
+  rpc LoadSeat(LoadSeatRequest) returns (SeatStatus);
+  rpc UnloadSeat(UnloadSeatRequest) returns (SeatStatus);
+  rpc GetResidency(GetResidencyRequest) returns (GetResidencyResponse);
+}
+
+enum SeatState {
+  SEAT_STATE_UNSPECIFIED = 0;
+  SEAT_STATE_RESIDENT = 1;
+  SEAT_STATE_LOADING = 2;
+  SEAT_STATE_EVICTING = 3;
+  SEAT_STATE_UNLOADED = 4;
+}
+
+message LoadSeatRequest {
+  string model = 1; // seat tag
+  // Optional context-size variant: a value differing from the
+  // seat's baked num_ctx loads a seat variant (options-bag diff).
+  optional int32 num_ctx = 2;
+  reserved 3 to 10;
+}
+
+message UnloadSeatRequest {
+  string model = 1; // seat tag
+}
+
+message SeatStatus {
+  string model = 1;
+  SeatState state = 2;
+  int64 vram_bytes = 3; // bytes this seat holds on GPU (0 if none)
+  // The deterministic-fit arithmetic behind a placement or a
+  // FAILED_PRECONDITION, in human-readable form (§3.4: a load that
+  // cannot fit fails with the arithmetic named, never silently).
+  string fit_detail = 4;
+  reserved 5 to 10;
+}
+
+message GetResidencyRequest {}
+
+message ResidentSeat {
+  string model = 1;
+  SeatState state = 2;
+  int64 size_bytes = 3; // model blob size
+  int64 vram_bytes = 4; // bytes held on GPU
+  int64 expires_at_unix_ms = 5; // keep-alive expiry; 0 = no expiry set
+  reserved 6 to 10;
+}
+
+message GetResidencyResponse {
+  repeated ResidentSeat seats = 1;
+  int64 vram_total_bytes = 2;
+  int64 vram_free_bytes = 3; // at the time of the read
+  reserved 4 to 10;
+}

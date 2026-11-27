@@ -1,0 +1,30 @@
+syntax = "proto3";
+
+package rose.core.v1;
+
+import "rose/core/v1/common.proto";
+
+// EmbeddingService (GRPC-SPEC §1.2 embeddings row). Defined in v1;
+// the semantics are known and cheap to write down. No live consumer
+// exists today (corpus only) — the corpus's embed case is part of
+// the §5.1 identity gate, so the pilot implements the service.
+service EmbeddingService {
+  rpc Embed(EmbedRequest) returns (EmbedResponse);
+}
+
+message EmbedRequest {
+  string model = 1; // seat tag
+  repeated string input = 2;
+  reserved 3 to 10;
+}
+
+message Embedding {
+  repeated float values = 1 [packed = true];
+}
+
+message EmbedResponse {
+  string model = 1;
+  repeated Embedding embeddings = 2;
+  Usage usage = 3;
+  reserved 4 to 10;
+}

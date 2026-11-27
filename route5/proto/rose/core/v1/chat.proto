@@ -1,0 +1,45 @@
+syntax = "proto3";
+
+package rose.core.v1;
+
+import "rose/core/v1/common.proto";
+
+// ChatService (GRPC-SPEC §1.2 chat row, §1.3 streaming shape).
+// Streaming is intrinsic; there is no `stream` bool. Non-streaming
+// consumers drain the stream and take the final chunk, which
+// carries usage and done_reason.
+service ChatService {
+  rpc Chat(ChatRequest) returns (stream ChatChunk);
+}
+
+message ChatRequest {
+  string model = 1; // seat tag
+  repeated ChatMessage messages = 2;
+  repeated ToolDef tools = 3;
+  SamplingOptions options = 4;
+  bool logprobs = 5;
+  // Validated server-side: > 20 is INVALID_ARGUMENT (20 is the
+  // evidenced maximum the incumbent endpoint accepts and the exact
+  // value system1's fallback depends on; silently clamping would
+  // change a load-bearing behaviour).
+  int32 top_logprobs = 6;
+  Format format = 7;
+  // For FORMAT_JSON_SCHEMA: the JSON Schema the output must match,
+  // carried as JSON text (consumed by json_schema_to_grammar).
+  string format_schema_json = 8;
+  reserved 9 to 15;
+}
+
+message ChatChunk {
+  string model = 1;
+  // Delta turn: content/thinking/tool_calls carry this chunk's
+  // increment; the final chunk's message is the completed turn's
+  // summary fields as the core finalises them.
+  ChatMessage message = 2;
+  bool done = 3;
+  DoneReason done_reason = 4; // set on the final chunk
+  Usage usage = 5; // set on the final chunk
+  // Per-token logprobs, present when the request asked for them.
+  Logprob logprob = 6;
+  reserved 7 to 10;
+}

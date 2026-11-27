@@ -1,0 +1,35 @@
+syntax = "proto3";
+
+package rose.core.v1;
+
+import "rose/core/v1/common.proto";
+
+// GenerateService (GRPC-SPEC §1.2 generate row). Raw completion for
+// the generate-path consumers (autoresearch, trainlab, gauntlet
+// skillopt — all non-streaming, think: false). Streaming is
+// intrinsic, as with Chat; non-streaming consumers drain.
+service GenerateService {
+  rpc Generate(GenerateRequest) returns (stream GenerateChunk);
+}
+
+message GenerateRequest {
+  string model = 1; // seat tag
+  string prompt = 2;
+  string suffix = 3; // fill-in-middle (corpus code/suffix case)
+  // Default false; the evidenced consumers send think: false
+  // explicitly. Semantics identical either way (proto3 default).
+  bool think = 4;
+  SamplingOptions options = 5;
+  Format format = 6;
+  string format_schema_json = 7;
+  reserved 8 to 15;
+}
+
+message GenerateChunk {
+  string model = 1;
+  string response = 2; // delta text
+  bool done = 3;
+  DoneReason done_reason = 4; // set on the final chunk
+  Usage usage = 5; // set on the final chunk
+  reserved 6 to 10;
+}

@@ -1,0 +1,52 @@
+syntax = "proto3";
+
+package rose.core.v1;
+
+// ModelService (GRPC-SPEC §1.2 models row): the seat catalogue and
+// per-model metadata, read-only by design (§4.6 — model onboarding
+// is not a gRPC surface in v1).
+service ModelService {
+  rpc ListModels(ListModelsRequest) returns (ListModelsResponse);
+  rpc ShowModel(ShowModelRequest) returns (ShowModelResponse);
+  rpc GetVersion(GetVersionRequest) returns (GetVersionResponse);
+}
+
+message ListModelsRequest {}
+
+message ModelInfo {
+  string name = 1; // seat tag
+  int64 size_bytes = 2; // model blob size
+  string digest = 3; // model blob digest (sha256:...)
+  string family = 4;
+  string parameter_size = 5; // e.g. "752.39M", as the store records it
+  string quantization = 6; // GGUF file type, e.g. "Q8_0"
+  // The seat's baked parameter summary (manifest params), as text.
+  map<string, string> parameters = 7;
+  reserved 8 to 15;
+}
+
+message ListModelsResponse {
+  repeated ModelInfo models = 1;
+}
+
+message ShowModelRequest {
+  string model = 1; // seat tag
+}
+
+message ShowModelResponse {
+  ModelInfo info = 1;
+  // The seat's chat template (manifest template layer when present,
+  // else the GGUF's tokenizer.chat_template).
+  string template = 2;
+  // Full GGUF metadata key/value set, as JSON text (the /api/show
+  // model_info surface, carried without lossy re-modelling).
+  string metadata_json = 3;
+  reserved 4 to 10;
+}
+
+message GetVersionRequest {}
+
+message GetVersionResponse {
+  string version = 1; // the route-5 server version
+  string engine = 2; // the vendored llama.cpp commit the core runs on
+}

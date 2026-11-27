@@ -1,0 +1,104 @@
+syntax = "proto3";
+
+package rose.core.v1;
+
+// Common types for the route-5 owned core (GRPC-SPEC §1.3).
+// Transport-agnostic: these messages are the core's contract and
+// ride any adapter (gRPC today; further adapters register against
+// the same messages without core changes).
+
+enum Role {
+  ROLE_UNSPECIFIED = 0;
+  ROLE_SYSTEM = 1;
+  ROLE_USER = 2;
+  ROLE_ASSISTANT = 3;
+  ROLE_TOOL = 4;
+}
+
+message ChatMessage {
+  Role role = 1;
+  string content = 2;
+  repeated ToolCall tool_calls = 3; // assistant turns
+  string tool_call_id = 4; // tool turns: which call this answers
+  // The model's thinking segment, separated from content exactly as
+  // rose's /api/chat separates message.thinking (build-time addition
+  // to the §1.3 sketch; evidence: replay corpus case v01, whose
+  // recorded response carries thinking apart from content).
+  string thinking = 5;
+  reserved 6 to 10;
+}
+
+message ToolDef {
+  string name = 1;
+  string description = 2;
+  // JSON Schema carried as JSON text: the grammar machinery consumes
+  // JSON Schema natively (json_schema_to_grammar); re-modelling JSON
+  // in proto would lose fidelity for zero evidenced gain.
+  string parameters_json = 3;
+}
+
+message ToolCall {
+  // Server-generated; volatile per call — the corpus tolerance law
+  // already excludes ids from comparison (measurement record WS3).
+  string id = 1;
+  string name = 2;
+  // JSON text, as both incumbent dialects carry it.
+  string arguments_json = 3;
+}
+
+// Explicit presence (`optional`) throughout: an unset temperature
+// and a temperature of 0 are different instructions. Unset means
+// "run the seat's default chain" (model defaults over server
+// defaults), never zero — see the options-bag diff in the build
+// record.
+message SamplingOptions {
+  optional float temperature = 1;
+  optional float top_p = 2;
+  optional int32 top_k = 3;
+  optional int64 seed = 4;
+  // OpenAI max_tokens ≡ Ollama num_predict. Any negative value is
+  // open-ended (bounded server-side); explicit 0 is not rewritten.
+  optional int32 max_tokens = 5;
+  repeated string stop = 6;
+  optional float repeat_penalty = 7;
+  optional int32 repeat_last_n = 8;
+  optional float presence_penalty = 9;
+  optional float frequency_penalty = 10;
+  optional float min_p = 11;
+  // Seat-default normally; a per-request value that differs from
+  // the seat's is a reload / seat-variant decision in the core
+  // (options-bag diff, corpus cases a05/a06).
+  optional int32 num_ctx = 12;
+  // Long-tail diff (§1.2) assignments:
+  optional int32 num_keep = 13;
+  optional float typical_p = 14;
+  reserved 15 to 20;
+}
+
+message Usage {
+  // Corpus checkpoints compare these (tolerance law applies).
+  int32 prompt_eval_count = 1;
+  int32 eval_count = 2;
+}
+
+enum DoneReason {
+  DONE_REASON_UNSPECIFIED = 0;
+  DONE_REASON_STOP = 1;
+  DONE_REASON_LENGTH = 2;
+  DONE_REASON_TOOL_CALLS = 3;
+  DONE_REASON_UNLOAD = 4;
+}
+
+enum Format {
+  // FORMAT_UNSPECIFIED is the NONE of GRPC-SPEC §1.2: no format
+  // constraint on the output.
+  FORMAT_UNSPECIFIED = 0;
+  FORMAT_JSON = 1;
+  FORMAT_JSON_SCHEMA = 2;
+}
+
+message Logprob {
+  string token = 1;
+  float logprob = 2;
+  repeated Logprob top = 3;
+}

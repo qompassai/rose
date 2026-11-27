@@ -1,0 +1,79 @@
+syntax = "proto3";
+
+package rose.core.v1;
+
+import "rose/core/v1/common.proto";
+
+// DecisionService (GRPC-SPEC §2.1, PASS branch — probe P1 passed:
+// the classifier output is retrievable through llama.h-level calls,
+// numerically identical to tools/server on identical inputs).
+//
+// The wire dialect's semantics are llama.cpp's Clef dialect exactly:
+// a request is a state plus questions; there is NO model field — one
+// decision model is bound per server instance, as today. Field names
+// follow Clef's own (instructions, criteria) per the oracle evidence
+// in PROBE.md, where the §2.1 sketch's prompt/choices were
+// approximations of them.
+service DecisionService {
+  rpc Score(DecisionRequest) returns (DecisionResponse);
+  rpc DescribeDecisionModel(DescribeDecisionModelRequest) returns (DecisionModelInfo);
+}
+
+message DecisionRequest {
+  string state = 1;
+  repeated Question questions = 2;
+}
+
+enum QuestionType {
+  QUESTION_TYPE_UNSPECIFIED = 0;
+  QUESTION_TYPE_CHOICE = 1;
+  QUESTION_TYPE_SCORE = 2;
+  QUESTION_TYPE_NOUL = 3;
+}
+
+message Question {
+  string id = 1;
+  QuestionType type = 2;
+  string instructions = 3;
+  // CHOICE: the option names (Clef carries them as the keys of a
+  // criteria object). SCORE: the legend labels in order ("low",
+  // "medium", ...). NOUL: empty.
+  repeated string criteria = 4;
+  reserved 5 to 10;
+}
+
+message DecisionResponse {
+  string model = 1; // the bound decision model's name
+  repeated Answer answers = 2;
+  Usage usage = 3; // Clef's input_tokens/output_tokens map 1:1
+}
+
+message Answer {
+  string id = 1;
+  QuestionType type = 2;
+  // CHOICE: the winning criterion name.
+  string choice = 3;
+  // CHOICE: probability per criterion name. SCORE: probability per
+  // legend index, keyed "0", "1", ... exactly as Clef keys them.
+  map<string, double> probabilities = 4;
+  // CHOICE and SCORE: the TypeSafe confidence of server-decision.
+  double confidence = 5;
+  // SCORE: expected value over the legend indices.
+  double score = 6;
+  // SCORE: the legend labels in order.
+  repeated string legend = 7;
+  // NOUL: the probability of "not otherwise unresolvable"-class
+  // escalation, per Clef's noul semantics.
+  double noul = 8;
+  reserved 9 to 15;
+}
+
+message DescribeDecisionModelRequest {}
+
+message DecisionModelInfo {
+  string model = 1; // bound model's file name
+  string architecture = 2; // GGUF general.architecture
+  string decision_type = 3; // GGUF <arch>.decision.type (e.g. "kev")
+  map<string, double> decision_temperatures = 4; // <arch>.decision.temperature.*
+  int32 n_embd_out = 5; // the decision projection width, when known
+}
