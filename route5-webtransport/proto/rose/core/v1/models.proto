@@ -1,0 +1,40 @@
+syntax = "proto3";
+
+// ModelService — read-only model catalogue (GRPC-SPEC.md §1.2:
+// /api/tags, /api/show, /api/version analogues).
+package rose.core.v1;
+
+service ModelService {
+  rpc ListModels(ListModelsRequest) returns (ListModelsResponse);
+  rpc ShowModel(ShowModelRequest) returns (ShowModelResponse);
+  rpc GetVersion(GetVersionRequest) returns (GetVersionResponse);
+}
+
+message ListModelsRequest {}
+
+message ModelTag {
+  string name = 1;
+  int64 size_bytes = 2;
+  string digest = 3;
+  string parameter_summary = 4;
+  reserved 5 to 10;
+}
+
+message ListModelsResponse {
+  repeated ModelTag models = 1;
+}
+
+message ShowModelRequest {
+  string name = 1;
+}
+
+message ShowModelResponse {
+  ModelTag tag = 1;
+  string details_json = 2; // full metadata as JSON text
+}
+
+message GetVersionRequest {}
+
+message GetVersionResponse {
+  string version = 1;
+}

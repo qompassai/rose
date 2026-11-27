@@ -1,0 +1,41 @@
+syntax = "proto3";
+
+// ChatService — GRPC-SPEC.md §1.2/§1.3. Streaming is intrinsic;
+// there is no stream bool. Non-streaming consumers drain the
+// stream and take the final chunk (usage + done_reason).
+package rose.core.v1;
+
+import "rose/core/v1/common.proto";
+
+service ChatService {
+  rpc Chat(ChatRequest) returns (stream ChatChunk);
+}
+
+message ChatRequest {
+  string model = 1; // seat tag
+  repeated ChatMessage messages = 2;
+  repeated ToolDef tools = 3;
+  SamplingOptions options = 4;
+  Format format = 5;
+  bool logprobs = 6;
+  int32 top_logprobs = 7; // > 20 is INVALID_ARGUMENT (spec §1.3)
+  reserved 8 to 15;
+}
+
+enum DoneReason {
+  DONE_REASON_UNSPECIFIED = 0;
+  STOP = 1;
+  LENGTH = 2;
+  TOOL_CALLS = 3;
+  UNLOAD = 4;
+}
+
+message ChatChunk {
+  string content = 1; // delta text for this chunk
+  repeated ToolCall tool_calls = 2;
+  repeated Logprob logprobs = 3;
+  bool done = 4;
+  DoneReason done_reason = 5; // set on the final chunk
+  Usage usage = 6;            // set on the final chunk
+  reserved 7 to 15;
+}

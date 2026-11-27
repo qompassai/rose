@@ -1,0 +1,20 @@
+[package]
+name = "rose-route5-webtransport"
+version = "0.1.0"
+edition = "2021"
+description = "EXPERIMENTAL WebTransport adapter for the route-5 owned core (pilot door, not a production seat)"
+license = "MIT"
+
+[dependencies]
+wtransport = { version = "=0.7.2", features = ["dangerous-configuration"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "time", "sync", "net"] }
+prost = "0.13"
+bytes = "1"
+
+[build-dependencies]
+prost-build = "0.13"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "time", "sync", "net"] }
+
+[workspace]
