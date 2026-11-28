@@ -103,6 +103,350 @@ fn tools_value(tools: &[ToolDefIn]) -> Value {
     Value::Array(arr)
 }
 
+/// The template environment for chat renders: minijinja plus the
+/// two pieces of minja surface the estate templates exercise that
+/// minijinja does not provide — string methods (round 1,
+/// `set_unknown_method_callback`) and the `tojson` filter (cure
+/// round 2, below).
+fn chat_template_env() -> minijinja::Environment<'static> {
+    let mut env = minijinja::Environment::new();
+    env.add_filter("tojson", filter_tojson);
+    env.set_unknown_method_callback(minja_string_method);
+    env
+}
+
+fn tojson_bad_arg(msg: &str) -> minijinja::Error {
+    minijinja::Error::new(minijinja::ErrorKind::InvalidOperation, msg.to_string())
+}
+
+/// One tojson argument: the positional value wins; an absent or
+/// explicitly-undefined positional falls back to the keyword value
+/// (minja reads ensure_ascii's undefined as "not given" too).
+fn tojson_pick(
+    pos: Option<minijinja::Value>,
+    kwargs: &minijinja::value::Kwargs,
+    name: &str,
+) -> std::result::Result<Option<minijinja::Value>, minijinja::Error> {
+    match pos {
+        Some(v) if !v.is_undefined() => Ok(Some(v)),
+        _ => {
+            let v: Option<minijinja::Value> = kwargs.get(name)?;
+            Ok(v.filter(|v| !v.is_undefined()))
+        }
+    }
+}
+
+/// minja's `tojson` filter (llama.cpp common/jinja/value.cpp),
+/// ported. Every tools-bearing chat case failed the identity gate
+/// with 400 "filter tojson is unknown": minijinja's own tojson is
+/// behind its `json` feature and is not minja-faithful besides
+/// (compact separators, serde float formatting). Minja's semantics
+/// are Python json.dumps':
+///
+/// - arguments, positional or keyword, in the order (ensure_ascii,
+///   indent, separators, sort_keys); ensure_ascii defaults to false,
+///   indent to none;
+/// - the item separator is ", " with no indent, "," with one; the
+///   key separator is ": "; explicit separators replace both;
+/// - floats are written as Python's repr writes them (see
+///   `float_repr`), NaN and Infinity literally;
+/// - strings escape only the JSON specials and control characters
+///   unless ensure_ascii asks for the \uXXXX pass (astral characters
+///   become surrogate pairs, as Python writes them);
+/// - sort_keys=true is refused, as minja refuses it;
+/// - containers nested 128 deep are refused (minja's
+///   JINJA_RECURSIVE_LIMIT).
+///
+/// Object key order is the render value's own iteration order —
+/// minja's ordered object — never re-sorted.
+fn filter_tojson(
+    value: &minijinja::Value,
+    args: minijinja::value::Rest<minijinja::Value>,
+    kwargs: minijinja::value::Kwargs,
+) -> std::result::Result<minijinja::Value, minijinja::Error> {
+    let pos = |i: usize| args.get(i).cloned();
+    let ensure_ascii = match tojson_pick(pos(0), &kwargs, "ensure_ascii")? {
+        Some(v) => {
+            bool::try_from(v).map_err(|_| tojson_bad_arg("tojson ensure_ascii must be a bool"))?
+        }
+        None => false,
+    };
+    let indent: i64 = match tojson_pick(pos(1), &kwargs, "indent")? {
+        Some(v) => i64::try_from(v).map_err(|_| tojson_bad_arg("tojson indent must be an int"))?,
+        None => -1,
+    };
+    let (item_sep, key_sep) = match tojson_pick(pos(2), &kwargs, "separators")? {
+        Some(v) => {
+            let items: Vec<minijinja::Value> = v
+                .try_iter()
+                .map(|it| it.collect())
+                .map_err(|_| tojson_bad_arg("tojson separators must be a pair of strings"))?;
+            if items.len() != 2 {
+                return Err(tojson_bad_arg(
+                    "tojson separators must be a pair of strings",
+                ));
+            }
+            let item = items[0]
+                .as_str()
+                .ok_or_else(|| tojson_bad_arg("tojson separators must be strings"))?
+                .to_string();
+            let key = items[1]
+                .as_str()
+                .ok_or_else(|| tojson_bad_arg("tojson separators must be strings"))?
+                .to_string();
+            (item, key)
+        }
+        None => (
+            if indent < 0 { ", " } else { "," }.to_string(),
+            ": ".to_string(),
+        ),
+    };
+    if let Some(v) = tojson_pick(pos(3), &kwargs, "sort_keys")? {
+        let sort =
+            bool::try_from(v).map_err(|_| tojson_bad_arg("tojson sort_keys must be a bool"))?;
+        if sort {
+            return Err(minijinja::Error::new(
+                minijinja::ErrorKind::InvalidOperation,
+                "tojson sort_keys=true not implemented",
+            ));
+        }
+    }
+    let mut out = String::new();
+    write_tojson(
+        &mut out,
+        value,
+        0,
+        indent,
+        &item_sep,
+        &key_sep,
+        ensure_ascii,
+    )?;
+    Ok(minijinja::Value::from(out))
+}
+
+fn tojson_depth_error() -> minijinja::Error {
+    minijinja::Error::new(
+        minijinja::ErrorKind::InvalidOperation,
+        "value is nested more than 128 levels deep",
+    )
+}
+
+fn tojson_newline(indent: i64) -> &'static str {
+    if indent >= 0 {
+        "\n"
+    } else {
+        ""
+    }
+}
+
+fn tojson_indent_str(indent: i64, lvl: usize) -> String {
+    if indent > 0 {
+        " ".repeat(lvl * indent as usize)
+    } else {
+        String::new()
+    }
+}
+
+/// An object key as minja writes it: float keys go through
+/// float_json, string keys are themselves, anything else falls back
+/// to the value's Display form (JSON object keys are strings in
+/// every value the render context carries).
+fn tojson_key_string(key: &minijinja::Value) -> String {
+    use minijinja::value::ValueKind;
+    match key.kind() {
+        ValueKind::String => key.as_str().unwrap_or("").to_string(),
+        ValueKind::Number if !key.is_integer() => {
+            float_json(f64::try_from(key.clone()).unwrap_or(0.0))
+        }
+        _ => format!("{key}"),
+    }
+}
+
+/// Recursive minja JSON writer (value_to_json in value.cpp). `lvl`
+/// is the container depth of `v` itself; a container at depth 128
+/// is refused. Kinds minja does not model (its fallthrough) write
+/// null.
+fn write_tojson(
+    out: &mut String,
+    v: &minijinja::Value,
+    lvl: usize,
+    indent: i64,
+    item_sep: &str,
+    key_sep: &str,
+    ensure_ascii: bool,
+) -> std::result::Result<(), minijinja::Error> {
+    use minijinja::value::ValueKind;
+    match v.kind() {
+        ValueKind::Undefined | ValueKind::None => out.push_str("null"),
+        ValueKind::Bool => out.push_str(if bool::try_from(v.clone()).unwrap_or(false) {
+            "true"
+        } else {
+            "false"
+        }),
+        ValueKind::Number => {
+            if v.is_integer() {
+                if let Some(i) = v.as_i64() {
+                    out.push_str(&i.to_string());
+                } else if let Ok(u) = u64::try_from(v.clone()) {
+                    out.push_str(&u.to_string());
+                }
+            } else if let Ok(f) = f64::try_from(v.clone()) {
+                out.push_str(&float_json(f));
+            }
+        }
+        ValueKind::String => write_tojson_string(out, v.as_str().unwrap_or(""), ensure_ascii),
+        ValueKind::Seq => {
+            if lvl >= 128 {
+                return Err(tojson_depth_error());
+            }
+            let items: Vec<minijinja::Value> = v.try_iter()?.collect();
+            out.push('[');
+            if !items.is_empty() {
+                out.push_str(tojson_newline(indent));
+                for (i, item) in items.iter().enumerate() {
+                    out.push_str(&tojson_indent_str(indent, lvl + 1));
+                    write_tojson(out, item, lvl + 1, indent, item_sep, key_sep, ensure_ascii)?;
+                    if i + 1 < items.len() {
+                        out.push_str(item_sep);
+                    }
+                    out.push_str(tojson_newline(indent));
+                }
+                out.push_str(&tojson_indent_str(indent, lvl));
+            }
+            out.push(']');
+        }
+        ValueKind::Map => {
+            if lvl >= 128 {
+                return Err(tojson_depth_error());
+            }
+            let keys: Vec<minijinja::Value> = v.try_iter()?.collect();
+            out.push('{');
+            if !keys.is_empty() {
+                out.push_str(tojson_newline(indent));
+                for (i, key) in keys.iter().enumerate() {
+                    out.push_str(&tojson_indent_str(indent, lvl + 1));
+                    write_tojson_string(out, &tojson_key_string(key), ensure_ascii);
+                    out.push_str(key_sep);
+                    let val = v.get_item(key)?;
+                    write_tojson(out, &val, lvl + 1, indent, item_sep, key_sep, ensure_ascii)?;
+                    if i + 1 < keys.len() {
+                        out.push_str(item_sep);
+                    }
+                    out.push_str(tojson_newline(indent));
+                }
+                out.push_str(&tojson_indent_str(indent, lvl));
+            }
+            out.push('}');
+        }
+        _ => out.push_str("null"),
+    }
+    Ok(())
+}
+
+/// A JSON string as minja writes it: the JSON specials and control
+/// characters escaped, everything else literal — unless
+/// ensure_ascii, where every character at or above U+007F takes the
+/// \uXXXX form (surrogate pairs for astral characters), exactly
+/// Python's ensure_ascii pass.
+fn write_tojson_string(out: &mut String, s: &str, ensure_ascii: bool) {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{0c}' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c if ensure_ascii && (c as u32) >= 0x7f => {
+                let n = c as u32;
+                if n <= 0xffff {
+                    out.push_str(&format!("\\u{n:04x}"));
+                } else {
+                    let v = n - 0x1_0000;
+                    out.push_str(&format!(
+                        "\\u{:04x}\\u{:04x}",
+                        0xd800 + (v >> 10),
+                        0xdc00 + (v & 0x3ff)
+                    ));
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+/// A float as minja's float_json writes it: NaN and Infinity
+/// literally (not valid JSON — Python json.dumps writes them too),
+/// anything else as Python's repr.
+fn float_json(f: f64) -> String {
+    if f.is_nan() {
+        return "NaN".to_string();
+    }
+    if f.is_infinite() {
+        return if f < 0.0 {
+            "-Infinity".to_string()
+        } else {
+            "Infinity".to_string()
+        };
+    }
+    float_repr(f)
+}
+
+/// A float as Python's repr() writes it: the shortest digits that
+/// read back as the same value; fixed notation for
+/// 1e-4 <= |x| < 1e16, scientific outside. Ported from minja's
+/// float_repr (itself a port of CPython's float_repr_style); the
+/// digit search collapses to Rust's LowerExp, which is also a
+/// shortest-round-trip formatting.
+fn float_repr(f: f64) -> String {
+    debug_assert!(f.is_finite());
+    let sci = format!("{:e}", f.abs());
+    let (mant, exp) = sci.split_once('e').unwrap_or(("0", "0"));
+    let exp10: i32 = exp.parse().unwrap_or_default();
+    let digits: String = mant.chars().filter(|c| *c != '.').collect();
+    let n = digits.len() as i32;
+    let point = exp10 + 1; // digits before the decimal point
+    let mut out = String::new();
+    if f.is_sign_negative() {
+        out.push('-');
+    }
+    if point > -4 && point <= 16 {
+        if point <= 0 {
+            out.push_str("0.");
+            for _ in 0..-point {
+                out.push('0');
+            }
+            out.push_str(&digits);
+        } else if point >= n {
+            out.push_str(&digits);
+            for _ in 0..(point - n) {
+                out.push('0');
+            }
+            out.push_str(".0");
+        } else {
+            out.push_str(&digits[..point as usize]);
+            out.push('.');
+            out.push_str(&digits[point as usize..]);
+        }
+    } else {
+        out.push_str(&digits[..1]);
+        if n > 1 {
+            out.push('.');
+            out.push_str(&digits[1..]);
+        }
+        out.push_str(&format!(
+            "e{}{:02}",
+            if exp10 < 0 { "-" } else { "+" },
+            exp10.abs()
+        ));
+    }
+    out
+}
+
 /// Render the model's GGUF chat template with llama.cpp common's
 /// context: messages, tools (only when non-empty), bos/eos token
 /// text, enable_thinking (always present), add_generation_prompt
@@ -142,8 +486,7 @@ pub fn apply_chat_template(
     }
     inp.insert("add_generation_prompt".into(), Value::Bool(true));
 
-    let mut env = minijinja::Environment::new();
-    env.set_unknown_method_callback(minja_string_method);
+    let mut env = chat_template_env();
     env.add_template_owned("chat", template.to_string())
         .map_err(|e| CoreError::invalid(format!("chat template parse failed: {e}")))?;
     let tmpl = env
@@ -543,5 +886,146 @@ mod minja_string_method_tests {
     fn unknown_method_still_errors() {
         assert!(render("{{ 'x'.frobnicate() }}").is_err());
         assert!(render("{{ 'x'.startswith(1) }}").is_err());
+    }
+}
+
+#[cfg(test)]
+mod tojson_tests {
+    use super::chat_template_env;
+
+    fn render(tmpl: &str, ctx: serde_json::Value) -> std::result::Result<String, minijinja::Error> {
+        let mut env = chat_template_env();
+        env.add_template_owned("t", tmpl.to_string())?;
+        env.get_template("t")?
+            .render(minijinja::Value::from_serialize(ctx))
+    }
+
+    #[test]
+    fn compact_default_separators() {
+        let out = render(
+            "{{ v | tojson }}",
+            serde_json::json!({"v": {"a": 1, "b": [true, null, "x"], "c": {"d": 2.5}}}),
+        )
+        .unwrap();
+        assert_eq!(
+            out,
+            "{\"a\": 1, \"b\": [true, null, \"x\"], \"c\": {\"d\": 2.5}}"
+        );
+    }
+
+    #[test]
+    fn tool_object_shape() {
+        // The qwen3.5 template's tools line: `{{- tool | tojson}}`.
+        let out = render(
+            "{{- tool | tojson }}",
+            serde_json::json!({"tool": {"type": "function", "function": {
+                "name": "get_weather", "description": "Get the weather",
+                "parameters": {"type": "object",
+                               "properties": {"city": {"type": "string"}},
+                               "required": ["city"]}}}}),
+        )
+        .unwrap();
+        assert_eq!(
+            out,
+            "{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \
+             \"description\": \"Get the weather\", \"parameters\": {\"type\": \"object\", \
+             \"properties\": {\"city\": {\"type\": \"string\"}}, \"required\": [\"city\"]}}}"
+        );
+    }
+
+    #[test]
+    fn indent_four_pretty() {
+        // Python json.dumps({"a": 1, "b": [1, 2]}, indent=4).
+        let out = render(
+            "{{ v | tojson(indent=4) }}",
+            serde_json::json!({"v": {"a": 1, "b": [1, 2]}}),
+        )
+        .unwrap();
+        assert_eq!(
+            out,
+            "{\n    \"a\": 1,\n    \"b\": [\n        1,\n        2\n    ]\n}"
+        );
+    }
+
+    #[test]
+    fn empty_containers_stay_tight_under_indent() {
+        let out = render(
+            "{{ v | tojson(indent=2) }}",
+            serde_json::json!({"v": {"a": [], "b": {}}}),
+        )
+        .unwrap();
+        assert_eq!(out, "{\n  \"a\": [],\n  \"b\": {}\n}");
+    }
+
+    #[test]
+    fn ensure_ascii_pass() {
+        let ctx = serde_json::json!({"v": "café 😊"});
+        assert_eq!(
+            render("{{ v | tojson }}", ctx.clone()).unwrap(),
+            "\"café 😊\""
+        );
+        assert_eq!(
+            render("{{ v | tojson(ensure_ascii=true) }}", ctx).unwrap(),
+            "\"caf\\u00e9 \\ud83d\\ude0a\""
+        );
+    }
+
+    #[test]
+    fn positional_ensure_ascii() {
+        let out = render("{{ v | tojson(true) }}", serde_json::json!({"v": "é"})).unwrap();
+        assert_eq!(out, "\"\\u00e9\"");
+    }
+
+    #[test]
+    fn separators_kwarg_tight() {
+        let out = render(
+            "{{ v | tojson(separators=[\",\", \":\"]) }}",
+            serde_json::json!({"v": {"a": 1, "b": 2}}),
+        )
+        .unwrap();
+        assert_eq!(out, "{\"a\":1,\"b\":2}");
+    }
+
+    #[test]
+    fn floats_python_repr() {
+        let out = render(
+            "{{ v | tojson }}",
+            serde_json::json!({"v": [1.0, 100.0, 0.0001, 0.00001, 1e20,
+                                      1234567890123456.0, -0.0, 2.5]}),
+        )
+        .unwrap();
+        assert_eq!(
+            out,
+            "[1.0, 100.0, 0.0001, 1e-05, 1e+20, 1234567890123456.0, -0.0, 2.5]"
+        );
+    }
+
+    #[test]
+    fn string_escapes() {
+        let out = render(
+            "{{ v | tojson }}",
+            serde_json::json!({"v": "a\"b\\c\nd\te\u{0001}f"}),
+        )
+        .unwrap();
+        assert_eq!(out, "\"a\\\"b\\\\c\\nd\\te\\u0001f\"");
+    }
+
+    #[test]
+    fn sort_keys_refused() {
+        let err = render(
+            "{{ v | tojson(sort_keys=true) }}",
+            serde_json::json!({"v": {"b": 1, "a": 2}}),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("sort_keys"), "got: {err}");
+    }
+
+    #[test]
+    fn unknown_filter_still_errors_by_name() {
+        // Planted control: curing the tojson gap must not soften the
+        // unknown-filter surface — an unimplemented filter still
+        // fails the render, as an UnknownFilter error.
+        let err = render("{{ v | nosuchfilter }}", serde_json::json!({"v": 1})).unwrap_err();
+        assert_eq!(err.kind(), minijinja::ErrorKind::UnknownFilter);
     }
 }

@@ -11,4 +11,4 @@ serde_json = { workspace = true }
 anyhow = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
-minijinja = "2"
+minijinja = { version = "2", features = ["preserve_order"] }
