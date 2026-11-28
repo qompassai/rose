@@ -271,6 +271,7 @@ pub fn generate(
     }
 
     let n_predict = bounded_num_predict(eff.num_predict, eff.num_ctx);
+    let can_shift = memory_can_shift(loaded);
     let eos = vocab.eos();
     let eot = vocab.eot();
 
@@ -336,22 +337,57 @@ pub fn generate(
         // discard half of the rest) and continue, as llama-server
         // does with context shifting enabled.
         if pos + 1 >= n_ctx {
-            let n_keep = eff.num_keep.max(0);
-            let n_left = pos - n_keep;
-            if n_left <= 1 {
+            let Some((n_keep, n_discard)) = shift_plan(pos, eff.num_keep) else {
                 break DoneReason::Length;
+            };
+            if can_shift {
+                ctx.kv_cache_seq_rm(0, Some(n_keep as u32), Some((n_keep + n_discard) as u32))
+                    .map_err(|e| CoreError::internal(format!("kv shift rm failed: {e:?}")))?;
+                ctx.kv_cache_seq_add(
+                    0,
+                    Some((n_keep + n_discard) as u32),
+                    Some(pos as u32),
+                    -n_discard,
+                )
+                .map_err(|e| CoreError::internal(format!("kv shift add failed: {e:?}")))?;
+                pos -= n_discard;
+            } else {
+                // The vendored llama.cpp cannot shift this model's
+                // memory (see memory_can_shift): seq_add would abort
+                // the process on its GGML_ASSERT. Emulate the shift
+                // instead — clear the memory and re-decode exactly
+                // the tokens the shift would leave behind, at their
+                // rebased positions. The sampler and the grammar keep
+                // the full history, exactly as across a native shift;
+                // the one semantic difference is that recurrent state
+                // is rebuilt from the surviving tokens rather than
+                // carried over the discarded span.
+                let mut history: Vec<LlamaToken> = Vec::with_capacity(pos as usize);
+                history.extend_from_slice(prompt_tokens);
+                history.extend_from_slice(&generated[..generated.len() - 1]);
+                let survivors = shifted_survivors(&history, n_keep, n_discard);
+                if survivors.is_empty() {
+                    break DoneReason::Length;
+                }
+                ctx.clear_kv_cache();
+                let mut start = 0usize;
+                while start < survivors.len() {
+                    let end = (start + N_UBATCH as usize).min(survivors.len());
+                    let mut batch = LlamaBatch::new(end - start, 1);
+                    for (i, t) in survivors[start..end].iter().enumerate() {
+                        batch
+                            .add(*t, (start + i) as i32, &[0], false)
+                            .map_err(|e| {
+                                CoreError::internal(format!("shift rebuild batch add failed: {e}"))
+                            })?;
+                    }
+                    ctx.decode(&mut batch).map_err(|e| {
+                        CoreError::internal(format!("shift rebuild decode failed: {e}"))
+                    })?;
+                    start = end;
+                }
+                pos = survivors.len() as i32;
             }
-            let n_discard = n_left / 2;
-            ctx.kv_cache_seq_rm(0, Some(n_keep as u32), Some((n_keep + n_discard) as u32))
-                .map_err(|e| CoreError::internal(format!("kv shift rm failed: {e:?}")))?;
-            ctx.kv_cache_seq_add(
-                0,
-                Some((n_keep + n_discard) as u32),
-                Some(pos as u32),
-                -n_discard,
-            )
-            .map_err(|e| CoreError::internal(format!("kv shift add failed: {e:?}")))?;
-            pos -= n_discard;
         }
 
         let mut batch = LlamaBatch::new(1, 1);
@@ -381,6 +417,66 @@ pub fn generate(
         done_reason,
         logprobs,
     })
+}
+
+/// Whether the vendored llama.cpp memory for this model can shift
+/// sequence positions in place — `llama_memory_can_shift`, the
+/// predicate llama-server itself checks before enabling context
+/// shift. llama-cpp-2 does not expose a context's memory pointer,
+/// so the predicate is re-derived from the vendored sources it
+/// mirrors:
+///
+/// - a recurrent-only memory always can (llama-memory-recurrent);
+/// - hybrid memories delegate to their attention KV cache
+///   (llama-memory-hybrid, llama-memory-hybrid-iswa);
+/// - the KV cache can iff the arch is not STEP35 and
+///   `hparams.n_pos_per_embd() == 1` (llama-kv-cache.cpp), and
+///   n_pos_per_embd() is 4 exactly when the rope type is MROPE or
+///   IMROPE (llama-hparams.cpp).
+///
+/// `LlamaModel::rope_type()` asks llama.cpp itself, so the rope
+/// half of the check tracks the vendored build; only the arch name
+/// is compared directly. qwen35 (IMROPE) is the estate case that
+/// cannot shift: its seq_add reaches GGML_ASSERT(n_pos_per_embd()
+/// == 1) in llama-kv-cache.cpp and aborts the process — the a06
+/// server death this predicate guards.
+fn memory_can_shift(loaded: &LoadedModel) -> bool {
+    if loaded.arch == "step35" {
+        return false;
+    }
+    !matches!(
+        loaded.model.rope_type(),
+        Some(llama_cpp_2::model::RopeType::MRope) | Some(llama_cpp_2::model::RopeType::IMRope)
+    )
+}
+
+/// The context-shift plan for a full context: keep the first
+/// `n_keep` positions and discard the next `n_discard` (half of
+/// what follows the keep). None when the discard would be one
+/// token or less — llama-server's own guard, which ends the
+/// generation as Length instead.
+fn shift_plan(pos: i32, num_keep: i32) -> Option<(i32, i32)> {
+    let n_keep = num_keep.max(0);
+    let n_left = pos - n_keep;
+    if n_left <= 1 {
+        return None;
+    }
+    Some((n_keep, n_left / 2))
+}
+
+/// The token sequence a context shift leaves behind: the first
+/// `n_keep` tokens followed by everything after the discarded
+/// middle — the same survivors llama-server's seq_rm/seq_add pair
+/// keeps, in position order.
+fn shifted_survivors<T: Copy>(history: &[T], n_keep: i32, n_discard: i32) -> Vec<T> {
+    let keep = (n_keep.max(0) as usize).min(history.len());
+    let skip = keep.saturating_add(n_discard.max(0) as usize);
+    let mut out = Vec::with_capacity(history.len().saturating_sub(n_discard.max(0) as usize));
+    out.extend_from_slice(&history[..keep]);
+    if skip < history.len() {
+        out.extend_from_slice(&history[skip..]);
+    }
+    out
 }
 
 /// Embeddings context + forward pass for one input (used by the
@@ -470,5 +566,51 @@ fn utf8_prefix_len(bytes: &[u8]) -> usize {
     match std::str::from_utf8(bytes) {
         Ok(_) => bytes.len(),
         Err(e) => e.valid_up_to(),
+    }
+}
+
+#[cfg(test)]
+mod shift_tests {
+    use super::{shift_plan, shifted_survivors};
+
+    #[test]
+    fn plan_discards_half_the_tail() {
+        // a06's shape: a 64-token context, rose's default num_keep 4.
+        assert_eq!(shift_plan(64, 4), Some((4, 30)));
+        assert_eq!(shift_plan(11, 4), Some((4, 3)));
+    }
+
+    #[test]
+    fn plan_refuses_a_degenerate_discard() {
+        assert_eq!(shift_plan(5, 4), None);
+        assert_eq!(shift_plan(4, 4), None);
+        assert_eq!(shift_plan(3, 4), None);
+    }
+
+    #[test]
+    fn plan_clamps_negative_keep() {
+        assert_eq!(shift_plan(10, -2), Some((0, 5)));
+    }
+
+    #[test]
+    fn survivors_keep_head_and_tail() {
+        let history: Vec<i32> = (0..10).collect();
+        assert_eq!(shifted_survivors(&history, 2, 3), vec![0, 1, 5, 6, 7, 8, 9]);
+        // a06's arithmetic at the first shift: 64 decoded tokens,
+        // keep 4, discard 30 -> 34 survivors at positions 0..34.
+        let history: Vec<i32> = (0..64).collect();
+        let out = shifted_survivors(&history, 4, 30);
+        assert_eq!(out.len(), 34);
+        assert_eq!(&out[..4], &[0, 1, 2, 3]);
+        assert_eq!(out[4], 34);
+        assert_eq!(out[33], 63);
+    }
+
+    #[test]
+    fn survivors_degenerate_inputs() {
+        let history: Vec<i32> = (0..4).collect();
+        assert_eq!(shifted_survivors(&history, 4, 0), vec![0, 1, 2, 3]);
+        assert!(shifted_survivors(&history, 0, 4).is_empty());
+        assert!(shifted_survivors::<i32>(&[], 4, 30).is_empty());
     }
 }
