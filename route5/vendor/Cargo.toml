@@ -1,0 +1,29 @@
+# Vendored llama-cpp-rs workspace (bindings rev feebf11b, crate
+# 0.1.162) — the two crates are upstream copies from the cargo git
+# checkout, kept as their own workspace so their workspace-inherited
+# deps/lints resolve exactly as upstream (llama-cpp-rs root values).
+#
+# Pin discipline (STUDY §4 parity phase): the bindings API stays at
+# feebf11b, but llama-cpp-sys-2/llama.cpp is ggml-org/llama.cpp
+# 631109b34da437a3c4a5ebd75091d677671392e3 = tag b11351 — the build
+# the replay corpus was recorded against (rose@efef7bb0
+# LLAMA_CPP_VERSION). The bump to a newer llama.cpp is its own
+# gated step, not a drive-by.
+[workspace]
+resolver = "2"
+members = ["llama-cpp-2", "llama-cpp-sys-2"]
+
+[workspace.dependencies]
+thiserror = "2"
+tracing = "0.1"
+tracing-core = "0.1"
+cc = "1.2.61"
+encoding_rs = "0.8.35"
+tracing-subscriber = { version = "0.3", features = ["json"] }
+
+[workspace.lints.rust]
+missing_docs = { level = "warn" }
+missing_debug_implementations = { level = "warn" }
+
+[workspace.lints.clippy]
+pedantic = { level = "warn" }

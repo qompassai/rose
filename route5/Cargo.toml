@@ -10,6 +10,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/rose-proto", "crates/rose-core", "crates/rose-server"]
+exclude = ["vendor/llama-cpp-2", "vendor/llama-cpp-sys-2"]
 
 [workspace.dependencies]
 tokio = { version = "1", features = ["full"] }
@@ -22,12 +23,17 @@ anyhow = "1"
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-# The bindings pin (PROBE.md P2): crates.io's latest release
+# The bindings pin (STUDY §4 parity phase): the bindings are
+# vendored under vendor/ (llama-cpp-rs rev feebf11b, crate 0.1.162)
+# with the sys crate's llama.cpp swapped to
+# 631109b34da437a3c4a5ebd75091d677671392e3 = tag b11351, the build
+# the replay corpus was recorded against (rose@efef7bb0's
+# LLAMA_CPP_VERSION). History: crates.io's latest release
 # (0.1.161) vendors llama.cpp d81235049, 127 commits behind the
-# estate floor b11556 (a9d27ac69, PR #29600 — Bonsai Hadamard
-# support). The pinned git rev's vendored llama.cpp is cd959bae
-# (llama.cpp 0.9.0, 2026-11-04), verified a descendant of the
-# floor commit. This is the study §3.2 [patch] escape, taken as a
-# direct git pin; it retires when a crates.io release crosses the
-# floor.
-llama-cpp-2 = { git = "https://github.com/utilityai/llama-cpp-rs", rev = "feebf11b8f06f7bdac44a101bc226cb785920b66", features = ["cuda", "common", "sampler"] }
+# estate floor b11556; the git rev feebf11b vendors cd959bae
+# (0.9.0), whose build drift flipped the two longest qwen
+# thinking chains in the corpus (cure round 2, cause 3). No
+# llama-cpp-rs rev pins b11351 (the submodule jumps over it), so
+# the parity pin is a vendored content swap; the bump back to a
+# newer llama.cpp is its own gated step.
+llama-cpp-2 = { path = "vendor/llama-cpp-2", features = ["cuda", "common", "sampler"] }

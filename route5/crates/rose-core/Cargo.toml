@@ -6,7 +6,7 @@ description = "Route-5 owned core: engine glue over llama-cpp-2, seat manager, p
 
 [dependencies]
 llama-cpp-2 = { workspace = true }
-llama-cpp-sys-2 = { git = "https://github.com/utilityai/llama-cpp-rs", rev = "feebf11b8f06f7bdac44a101bc226cb785920b66" }
+llama-cpp-sys-2 = { path = "../../vendor/llama-cpp-sys-2" }
 serde_json = { workspace = true }
 anyhow = { workspace = true }
 thiserror = { workspace = true }

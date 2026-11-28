@@ -35,10 +35,12 @@ use store::{SeatInfo, Store};
 pub use decision::{AnswerOut, QuestionKind};
 pub use engine::LogprobOut;
 
-/// The vendored llama.cpp commit the bindings pin carries
-/// (llama-cpp-rs feebf11b's submodule; verified a descendant of
-/// the estate floor b11556 = a9d27ac69).
-pub const ENGINE_COMMIT: &str = "cd959bae99ff4bed22bef2604f45241c09bbb8c8";
+/// The vendored llama.cpp commit the bindings pin carries:
+/// ggml-org/llama.cpp 631109b3 = tag b11351, swapped into the
+/// vendored llama-cpp-sys-2 (bindings rev feebf11b) for the
+/// STUDY §4 parity phase — the build the replay corpus was
+/// recorded against.
+pub const ENGINE_COMMIT: &str = "631109b34da437a3c4a5ebd75091d677671392e3";
 pub const CORE_VERSION: &str = "0.1.0";
 
 /// Fixed compute allowance per resident seat in the fit
