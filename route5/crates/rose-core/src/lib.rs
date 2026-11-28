@@ -703,7 +703,7 @@ impl Engine {
         let outcome = engine::generate(&self.backend, loaded, &gen_req, &mut on_piece)?;
         self.touch(&key);
 
-        let parsed = parse::parse_output(&outcome.text, starts_in_thinking);
+        let parsed = parse::parse_output(&outcome.text, starts_in_thinking, &req.tools);
         let mut tool_calls = parsed.tool_calls;
         if !req.tools.is_empty() && tool_calls.is_empty() {
             tool_calls = parse::fenced_calls(&req.tools, &parsed.content);

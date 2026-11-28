@@ -26,9 +26,9 @@ pub struct ParsedOutput {
 /// `<think>` when thinking is enabled), so the generation begins
 /// as reasoning until `</think>`. This is exactly the state
 /// llama.cpp's template-analysing chat parser starts in.
-pub fn parse_output(text: &str, starts_in_thinking: bool) -> ParsedOutput {
+pub fn parse_output(text: &str, starts_in_thinking: bool, tools: &[ToolDefIn]) -> ParsedOutput {
     let (thinking, rest) = split_thinking(text, starts_in_thinking);
-    let (content, tool_calls) = extract_tool_calls(&rest);
+    let (content, tool_calls) = extract_tool_calls(&rest, tools);
     ParsedOutput {
         thinking,
         content,
@@ -60,11 +60,14 @@ fn split_thinking(text: &str, starts_in_thinking: bool) -> (String, String) {
     (String::new(), text.to_string())
 }
 
-/// Extract hermes/qwen-style `<tool_call>{...}</tool_call>` blocks
-/// (the native form llama.cpp's qwen-family parsers claim).
+/// Extract `<tool_call>...</tool_call>` blocks in both native
+/// forms the incumbent's parsers claim: a JSON object (hermes /
+/// llama.cpp's generic chat parser) and the qwen XML form
+/// `<function=name><parameter=key>value</parameter></function>`
+/// (rose's qwen35 parser, delegating to its qwen3-coder parser).
 /// Content keeps the surrounding prose; if blocks were removed
 /// and only whitespace remains, content is empty (corpus v06).
-fn extract_tool_calls(text: &str) -> (String, Vec<ToolCallIn>) {
+fn extract_tool_calls(text: &str, tools: &[ToolDefIn]) -> (String, Vec<ToolCallIn>) {
     if !text.contains("<tool_call>") {
         return (text.to_string(), Vec::new());
     }
@@ -76,7 +79,7 @@ fn extract_tool_calls(text: &str) -> (String, Vec<ToolCallIn>) {
         match after.find("</tool_call>") {
             Some(end) => {
                 let inner = after[..end].trim();
-                match parse_tool_call_json(inner) {
+                match parse_tool_call_json(inner).or_else(|| parse_tool_call_xml(inner, tools)) {
                     Some(call) => {
                         content.push_str(&rest[..start]);
                         calls.push(call);
@@ -99,6 +102,147 @@ fn extract_tool_calls(text: &str) -> (String, Vec<ToolCallIn>) {
     (content, calls)
 }
 
+/// The qwen XML tool-call form (model/parsers/qwen3coder.go
+/// parseToolCall), ported: `<function=name>` wraps one
+/// `<parameter=key>value</parameter>` per argument. Values are
+/// typed by the tool's declared schema (see
+/// parse_xml_param_value). A block that does not scan cleanly is
+/// not a call — it stays text, the same rule the JSON form uses.
+fn parse_tool_call_xml(inner: &str, tools: &[ToolDefIn]) -> Option<ToolCallIn> {
+    let rest = inner.strip_prefix("<function=")?;
+    let gt = rest.find('>')?;
+    let name = rest[..gt].trim();
+    if name.is_empty() {
+        return None;
+    }
+    let body = rest[gt + 1..].trim_end().strip_suffix("</function>")?;
+    let mut args = serde_json::Map::new();
+    let mut rest = body;
+    while let Some(pstart) = rest.find("<parameter=") {
+        let after = &rest[pstart + "<parameter=".len()..];
+        let pgt = after.find('>')?;
+        let key = after[..pgt].trim();
+        if key.is_empty() {
+            return None;
+        }
+        let after = &after[pgt + 1..];
+        let pend = after.find("</parameter>")?;
+        let types = tool_param_types(tools, name, key);
+        let value = parse_xml_param_value(&after[..pend], &types);
+        args.insert(key.to_string(), value);
+        rest = &after[pend + "</parameter>".len()..];
+    }
+    Some(ToolCallIn {
+        id: String::new(), // assigned by the caller (native-style id)
+        name: name.to_string(),
+        arguments_json: serde_json::to_string(&Value::Object(args)).ok()?,
+    })
+}
+
+/// The declared types of one parameter of one tool, from its
+/// parameters schema: the property's own `type` (a name or a list
+/// of names), or the union over its `anyOf` — the set the
+/// incumbent's parseToolCall collects.
+fn tool_param_types(tools: &[ToolDefIn], name: &str, param: &str) -> Vec<String> {
+    fn collect_type(v: &Value, out: &mut Vec<String>) {
+        match v {
+            Value::String(s) => out.push(s.clone()),
+            Value::Array(items) => {
+                for item in items {
+                    collect_type(item, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    let Some(tool) = tools.iter().find(|t| t.name == name) else {
+        return out;
+    };
+    let Ok(params) = serde_json::from_str::<Value>(&tool.parameters_json) else {
+        return out;
+    };
+    let Some(prop) = params.get("properties").and_then(|p| p.get(param)) else {
+        return out;
+    };
+    if let Some(any_of) = prop.get("anyOf").and_then(|a| a.as_array()) {
+        for entry in any_of {
+            if let Some(t) = entry.get("type") {
+                collect_type(t, &mut out);
+            }
+        }
+    } else if let Some(t) = prop.get("type") {
+        collect_type(t, &mut out);
+    }
+    out
+}
+
+/// A raw XML parameter value, typed per the incumbent's
+/// parseValue / parseTypedToolValue: one leading and one trailing
+/// newline come off first; "null" (any case) is null regardless of
+/// the declared types; with no declared type the value stays a
+/// string; otherwise boolean, integer, number, array, object are
+/// tried in that precedence order, a lone declared type falling
+/// back to false (boolean) or the raw string (the rest) when its
+/// parse fails.
+fn parse_xml_param_value(raw: &str, types: &[String]) -> Value {
+    let raw = raw.strip_prefix('\n').unwrap_or(raw);
+    let raw = raw.strip_suffix('\n').unwrap_or(raw);
+    if raw.eq_ignore_ascii_case("null") {
+        return Value::Null;
+    }
+    if types.is_empty() {
+        return Value::String(raw.to_string());
+    }
+    let has = |t: &str| types.iter().any(|x| x == t);
+    if has("boolean") {
+        match raw.to_ascii_lowercase().as_str() {
+            "true" => return Value::Bool(true),
+            "false" => return Value::Bool(false),
+            _ => {
+                if types.len() == 1 {
+                    return Value::Bool(false);
+                }
+            }
+        }
+    }
+    if has("integer") {
+        if let Ok(i) = raw.parse::<i64>() {
+            return serde_json::json!(i);
+        }
+        if types.len() == 1 {
+            return Value::String(raw.to_string());
+        }
+    }
+    if has("number") {
+        if let Ok(f) = raw.parse::<f64>() {
+            if f.fract() == 0.0 && f >= i64::MIN as f64 && f <= i64::MAX as f64 {
+                return serde_json::json!(f as i64);
+            }
+            return serde_json::json!(f);
+        }
+        if types.len() == 1 {
+            return Value::String(raw.to_string());
+        }
+    }
+    if has("array") {
+        if let Ok(v @ Value::Array(_)) = serde_json::from_str::<Value>(raw) {
+            return v;
+        }
+        if types.len() == 1 {
+            return Value::String(raw.to_string());
+        }
+    }
+    if has("object") {
+        if let Ok(v @ Value::Object(_)) = serde_json::from_str::<Value>(raw) {
+            return v;
+        }
+        if types.len() == 1 {
+            return Value::String(raw.to_string());
+        }
+    }
+    Value::String(raw.to_string())
+}
 fn parse_tool_call_json(inner: &str) -> Option<ToolCallIn> {
     let v: Value = serde_json::from_str(inner).ok()?;
     let name = v.get("name")?.as_str()?.to_string();
@@ -217,4 +361,75 @@ fn arguments_fit(tool: &ToolDefIn, args: &serde_json::Map<String, Value>) -> boo
         }
     }
     true
+}
+
+#[cfg(test)]
+mod xml_tool_call_tests {
+    use super::{extract_tool_calls, ToolDefIn};
+
+    fn weather_tool() -> Vec<ToolDefIn> {
+        vec![ToolDefIn {
+            name: "get_weather".into(),
+            description: "Get the current weather for a city".into(),
+            parameters_json: "{\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\"}}, \"required\": [\"city\"]}".into(),
+        }]
+    }
+
+    #[test]
+    fn qwen_xml_form_v06() {
+        // Corpus v06's generation, verbatim: the recorded reply
+        // carries this call with content "".
+        let text = "<tool_call>\n<function=get_weather>\n<parameter=city>\nSpokane\n</parameter>\n</function>\n</tool_call>";
+        let (content, calls) = extract_tool_calls(text, &weather_tool());
+        assert_eq!(content, "");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "get_weather");
+        assert_eq!(calls[0].arguments_json, "{\"city\":\"Spokane\"}");
+    }
+
+    #[test]
+    fn xml_values_take_declared_types() {
+        let tools = vec![ToolDefIn {
+            name: "mix".into(),
+            description: String::new(),
+            parameters_json: "{\"type\": \"object\", \"properties\": {\
+                \"n\": {\"type\": \"integer\"}, \"ok\": {\"type\": \"boolean\"},\
+                \"f\": {\"type\": \"number\"}, \"xs\": {\"type\": \"array\"},\
+                \"s\": {\"type\": \"string\"}, \"any\": {}}}"
+                .into(),
+        }];
+        let text = "<tool_call><function=mix>\
+            <parameter=n>42</parameter>\
+            <parameter=ok>true</parameter>\
+            <parameter=f>2.5</parameter>\
+            <parameter=xs>[1, 2]</parameter>\
+            <parameter=s>42</parameter>\
+            <parameter=any>null</parameter>\
+            </function></tool_call>";
+        let (_, calls) = extract_tool_calls(text, &tools);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].arguments_json,
+            "{\"n\":42,\"ok\":true,\"f\":2.5,\"xs\":[1,2],\"s\":\"42\",\"any\":null}"
+        );
+    }
+
+    #[test]
+    fn xml_malformed_block_stays_text() {
+        // Planted control: a block that does not scan is content,
+        // never a call.
+        let text = "before <tool_call><function=broken</tool_call> after";
+        let (content, calls) = extract_tool_calls(text, &weather_tool());
+        assert!(calls.is_empty());
+        assert_eq!(content, text);
+    }
+
+    #[test]
+    fn json_form_still_parses() {
+        let text = "<tool_call>{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Spokane\"}}</tool_call>";
+        let (content, calls) = extract_tool_calls(text, &weather_tool());
+        assert_eq!(content, "");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].arguments_json, "{\"city\":\"Spokane\"}");
+    }
 }
