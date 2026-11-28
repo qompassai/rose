@@ -284,7 +284,7 @@ pub struct llama_context_params {
     pub cb_eval_user_data: *mut ::std::os::raw::c_void,
     pub type_k: ggml_type,
     pub type_v: ggml_type,
-    pub moe_cache_size: usize,
+    // route5 round-4: moe_cache_size removed -- the pregenerated bindings carry it from a newer llama.h; the vendored b11351 header has no such field, and its presence shifted every later field (embeddings 128 -> 136), silently disabling embeddings. See PILOT-RECORD.md round 4.
     pub abort_callback: ggml_abort_callback,
     pub abort_callback_data: *mut ::std::os::raw::c_void,
     pub embeddings: bool,
