@@ -97,14 +97,9 @@ impl LoadedModel {
         (per_token as u64).saturating_mul(n_ctx.max(0) as u64)
     }
 
-    /// Whether the model's vocab carries FIM tokens (the incumbent's
-    /// "insert" capability, from the GGUF vocab).
-    pub fn supports_insert(&self) -> bool {
-        let vocab = self.model.vocab();
-        vocab.fim_pre() != LlamaToken(-1)
-            && vocab.fim_suf() != LlamaToken(-1)
-            && vocab.fim_mid() != LlamaToken(-1)
-    }
+    // The incumbent's "insert" capability is NOT a vocab property;
+    // it lives on the seat (see store::supports_insert). The vocab
+    // FIM-token check that stood here was the v14 defect.
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

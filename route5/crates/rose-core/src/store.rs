@@ -30,6 +30,10 @@ pub struct SeatInfo {
     /// The manifest template layer text, when the seat carries one.
     /// (Corpus seats carry none — their GGUF template governs.)
     pub template_layer: Option<String>,
+    /// Capabilities the manifest config blob declares, when it
+    /// declares any (the incumbent's configCapabilities input).
+    /// No seat in the current store declares any.
+    pub capabilities: Vec<String>,
 }
 
 pub struct Store {
@@ -183,6 +187,15 @@ fn read_seat(root: &Path, manifest_path: &Path, model_name: &str, tag: &str) -> 
         .and_then(|v| v.as_str())
         .unwrap_or_default()
         .to_string();
+    let capabilities = config
+        .get("capabilities")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
 
     // rose's GGUF metadata cache (best-effort): parameter count.
     let hex = digest.trim_start_matches("sha256:");
@@ -227,5 +240,80 @@ fn read_seat(root: &Path, manifest_path: &Path, model_name: &str, tag: &str) -> 
         parameter_count,
         params,
         template_layer,
+        capabilities,
     })
+}
+
+/// The incumbent's "insert" capability for a seat (server/images.go
+/// Capabilities()): granted only by an explicitly declared
+/// capability or by the seat's legacy Go template referencing the
+/// suffix variable (goTemplateCapabilities: the template's Vars()
+/// contains "suffix"). It is NOT derived from the GGUF vocab's FIM
+/// tokens — the pilot's first implementation read it from the
+/// vocab, which is why qwen2.5-coder (FIM tokens present, no
+/// suffix-bearing template, nothing declared) was wrongly served a
+/// suffix request the incumbent refuses (corpus v14).
+pub fn supports_insert(info: &SeatInfo) -> bool {
+    if info.capabilities.iter().any(|c| c == "insert") {
+        return true;
+    }
+    match &info.template_layer {
+        Some(t) => go_template_vars_include_suffix(t),
+        None => false,
+    }
+}
+
+/// Approximation of Go template Vars() for the one variable the
+/// capability rule reads: quoted literals are blanked first (a
+/// ".Suffix" inside a string is not a variable), then a `.Suffix`
+/// field access counts — but not the tail of a longer identifier
+/// such as `.SuffixExtra`.
+fn go_template_vars_include_suffix(template: &str) -> bool {
+    let mut cleaned = String::with_capacity(template.len());
+    let mut chars = template.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' | '\'' | '`' => {
+                while let Some(d) = chars.next() {
+                    if d == '\\' && c != '`' {
+                        let _ = chars.next();
+                        continue;
+                    }
+                    if d == c {
+                        break;
+                    }
+                }
+                cleaned.push(' ');
+            }
+            _ => cleaned.push(c),
+        }
+    }
+    cleaned.match_indices(".Suffix").any(|(idx, _)| {
+        !matches!(cleaned[idx + 7..].chars().next(), Some(c) if c.is_alphanumeric() || c == '_')
+    })
+}
+
+#[cfg(test)]
+mod insert_capability_tests {
+    use super::go_template_vars_include_suffix;
+
+    #[test]
+    fn suffix_var_counts() {
+        assert!(go_template_vars_include_suffix(
+            "{{ if .Suffix }}x{{ end }}"
+        ));
+        assert!(go_template_vars_include_suffix(
+            "{{ .Prompt }}{{ .Suffix }}"
+        ));
+    }
+
+    #[test]
+    fn literals_and_longer_names_do_not_count() {
+        assert!(!go_template_vars_include_suffix(
+            "{{ \"see .Suffix here\" }}"
+        ));
+        assert!(!go_template_vars_include_suffix("{{ .SuffixExtra }}"));
+        assert!(!go_template_vars_include_suffix("{{ .Prompt }}"));
+        assert!(!go_template_vars_include_suffix(""));
+    }
 }

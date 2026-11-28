@@ -143,6 +143,7 @@ pub fn apply_chat_template(
     inp.insert("add_generation_prompt".into(), Value::Bool(true));
 
     let mut env = minijinja::Environment::new();
+    env.set_unknown_method_callback(minja_string_method);
     env.add_template_owned("chat", template.to_string())
         .map_err(|e| CoreError::invalid(format!("chat template parse failed: {e}")))?;
     let tmpl = env
@@ -301,4 +302,246 @@ pub fn prepare_completion_tokens(
     out.extend_from_slice(&tokens[..n_keep as usize]);
     out.extend_from_slice(&tokens[(n_keep + discard) as usize..]);
     Ok(out)
+}
+
+/// Method-call coverage for jinja strings, ported from llama.cpp
+/// common's minja engine (common/jinja/value.cpp — the incumbent's
+/// renderer, whose string values carry a builtin method table).
+/// minijinja dispatches method calls on plain values to the
+/// environment's unknown-method callback, so this function is that
+/// table: it is registered for every chat-template render and
+/// applies to any string in any template, never to one template.
+///
+/// The implemented set is what the store's chat templates exercise
+/// (census 2026-11-28 over every cached tokenizer.chat_template in
+/// the rose store: startswith, endswith, strip, lstrip, rstrip,
+/// split, replace), plus rsplit (split's pair, same minja table)
+/// and the unambiguous transforms upper/lower/length. Anything
+/// else returns UnknownMethod, so an unsupported method fails
+/// exactly as it did before this cure. Semantics follow minja's
+/// implementations, including two quirks: split's default
+/// delimiter is a single literal space (minja does not implement
+/// Python's whitespace-run splitting), and replace with a positive
+/// count argument raises in minja too ("not implemented"). One
+/// known micro-delta: minja's empty-needle replace inserts between
+/// bytes; here insertion is between chars (a Rust string cannot
+/// hold the byte-level result for non-ASCII input).
+fn minja_string_method(
+    _state: &minijinja::State,
+    value: &minijinja::Value,
+    method: &str,
+    args: &[minijinja::Value],
+) -> std::result::Result<minijinja::Value, minijinja::Error> {
+    use minijinja::{Error, ErrorKind, Value as MjValue};
+    let unknown = || Error::from(ErrorKind::UnknownMethod);
+    let Some(s) = value.as_str() else {
+        return Err(unknown());
+    };
+    let str_arg = |i: usize| -> std::result::Result<String, Error> {
+        args.get(i)
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+            .ok_or_else(|| {
+                Error::new(
+                    ErrorKind::InvalidOperation,
+                    format!("{method}() argument {} must be a string", i + 1),
+                )
+            })
+    };
+    let int_arg = |i: usize| -> std::result::Result<i64, Error> {
+        args.get(i)
+            .and_then(|v| i64::try_from(v.clone()).ok())
+            .ok_or_else(|| {
+                Error::new(
+                    ErrorKind::InvalidOperation,
+                    format!("{method}() argument {} must be an integer", i + 1),
+                )
+            })
+    };
+    let argc = |want: std::ops::RangeInclusive<usize>| -> std::result::Result<(), Error> {
+        if want.contains(&args.len()) {
+            Ok(())
+        } else {
+            Err(Error::new(
+                ErrorKind::InvalidOperation,
+                format!("{method}() called with {} arguments", args.len()),
+            ))
+        }
+    };
+    let strip_side = |side: u8, chars: Option<String>| -> MjValue {
+        let pred = |c: char| match &chars {
+            Some(set) => set.contains(c),
+            None => c.is_whitespace(),
+        };
+        let out = match side {
+            0 => s.trim_start_matches(pred),
+            1 => s.trim_end_matches(pred),
+            _ => s.trim_matches(pred),
+        };
+        MjValue::from(out)
+    };
+    match method {
+        "startswith" => {
+            argc(1..=1)?;
+            Ok(MjValue::from(s.starts_with(&str_arg(0)?)))
+        }
+        "endswith" => {
+            argc(1..=1)?;
+            Ok(MjValue::from(s.ends_with(&str_arg(0)?)))
+        }
+        "upper" => {
+            argc(0..=0)?;
+            Ok(MjValue::from(s.to_uppercase()))
+        }
+        "lower" => {
+            argc(0..=0)?;
+            Ok(MjValue::from(s.to_lowercase()))
+        }
+        "length" => {
+            argc(0..=0)?;
+            Ok(MjValue::from(s.chars().count() as i64))
+        }
+        "strip" | "lstrip" | "rstrip" => {
+            argc(0..=1)?;
+            let chars = if args.is_empty() {
+                None
+            } else {
+                Some(str_arg(0)?)
+            };
+            let side = match method {
+                "lstrip" => 0,
+                "rstrip" => 1,
+                _ => 2,
+            };
+            Ok(strip_side(side, chars))
+        }
+        "split" | "rsplit" => {
+            argc(0..=2)?;
+            let sep = if args.is_empty() {
+                " ".to_string()
+            } else {
+                str_arg(0)?
+            };
+            if sep.is_empty() {
+                return Err(Error::new(ErrorKind::InvalidOperation, "empty separator"));
+            }
+            let mut remaining: i64 = if args.len() > 1 { int_arg(1)? } else { -1 };
+            let mut parts: Vec<MjValue> = Vec::new();
+            let mut rest = s;
+            if method == "split" {
+                while remaining != 0 {
+                    match rest.find(&sep) {
+                        Some(pos) => {
+                            parts.push(MjValue::from(&rest[..pos]));
+                            rest = &rest[pos + sep.len()..];
+                            remaining -= 1;
+                        }
+                        None => break,
+                    }
+                }
+                parts.push(MjValue::from(rest));
+            } else {
+                while remaining != 0 {
+                    match rest.rfind(&sep) {
+                        Some(pos) => {
+                            parts.push(MjValue::from(&rest[pos + sep.len()..]));
+                            rest = &rest[..pos];
+                            remaining -= 1;
+                        }
+                        None => break,
+                    }
+                }
+                parts.push(MjValue::from(rest));
+                parts.reverse();
+            }
+            Ok(MjValue::from(parts))
+        }
+        "replace" => {
+            argc(2..=3)?;
+            let old = str_arg(0)?;
+            let new = str_arg(1)?;
+            if args.len() == 3 && int_arg(2)? > 0 {
+                return Err(Error::new(
+                    ErrorKind::InvalidOperation,
+                    "String replace with count argument not implemented",
+                ));
+            }
+            if old.is_empty() {
+                let mut out = new.clone();
+                for c in s.chars() {
+                    out.push(c);
+                    out.push_str(&new);
+                }
+                Ok(MjValue::from(out))
+            } else {
+                Ok(MjValue::from(s.replace(&old, &new)))
+            }
+        }
+        _ => Err(unknown()),
+    }
+}
+
+#[cfg(test)]
+mod minja_string_method_tests {
+    use super::minja_string_method;
+
+    fn render(tmpl: &str) -> std::result::Result<String, minijinja::Error> {
+        let mut env = minijinja::Environment::new();
+        env.set_unknown_method_callback(minja_string_method);
+        env.add_template_owned("t", tmpl.to_string())?;
+        env.get_template("t")?.render(minijinja::context! {})
+    }
+
+    #[test]
+    fn startswith_endswith() {
+        assert_eq!(
+            render("{{ 'hello world'.startswith('hello') }}").unwrap(),
+            "True"
+        );
+        assert_eq!(
+            render("{{ 'hello world'.startswith('world') }}").unwrap(),
+            "False"
+        );
+        assert_eq!(render("{{ 'hello'.endswith('llo') }}").unwrap(), "True");
+    }
+
+    #[test]
+    fn strip_family() {
+        assert_eq!(render("{{ '  pad  '.strip() }}").unwrap(), "pad");
+        assert_eq!(render("{{ '  pad  '.lstrip() }}").unwrap(), "pad  ");
+        assert_eq!(render("{{ '  pad  '.rstrip() }}").unwrap(), "  pad");
+        assert_eq!(render("{{ 'xxhixx'.strip('x') }}").unwrap(), "hi");
+    }
+
+    #[test]
+    fn split_and_rsplit() {
+        assert_eq!(
+            render("{{ 'a,b,c'.split(',') | join('-') }}").unwrap(),
+            "a-b-c"
+        );
+        // minja's default delimiter is one literal space, empties kept.
+        assert_eq!(render("{{ 'a  b'.split() | length }}").unwrap(), "3");
+        assert_eq!(
+            render("{{ 'a,b,c'.split(',', 1) | join('-') }}").unwrap(),
+            "a-b,c"
+        );
+        assert_eq!(
+            render("{{ 'a,b,c'.rsplit(',', 1) | join('-') }}").unwrap(),
+            "a,b-c"
+        );
+    }
+
+    #[test]
+    fn replace_semantics() {
+        assert_eq!(render("{{ 'aaa'.replace('a', 'b') }}").unwrap(), "bbb");
+        assert_eq!(render("{{ 'ab'.replace('', '-') }}").unwrap(), "-a-b-");
+        // minja raises on a positive count; so does the port.
+        assert!(render("{{ 'aaa'.replace('a', 'b', 1) }}").is_err());
+    }
+
+    #[test]
+    fn unknown_method_still_errors() {
+        assert!(render("{{ 'x'.frobnicate() }}").is_err());
+        assert!(render("{{ 'x'.startswith(1) }}").is_err());
+    }
 }

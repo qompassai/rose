@@ -733,6 +733,15 @@ impl Engine {
         events: &mpsc::Sender<GenerateEvent>,
     ) -> Result<GenerateOutcome> {
         let info = self.store.lookup(&req.model)?.clone();
+        // The incumbent validates capabilities at schedule time,
+        // before the load check: a suffix request against a seat
+        // without the insert capability is refused even then.
+        if !req.suffix.is_empty() && !store::supports_insert(&info) {
+            return Err(CoreError::invalid(format!(
+                "{} does not support insert",
+                info.tag
+            )));
+        }
         if req.prompt.is_empty() {
             let pre = self.pre_options(&info, &req.options);
             self.ensure_seat(&info, pre.num_ctx)?;
@@ -756,12 +765,8 @@ impl Engine {
         let eff = self.full_options(&info, loaded, &req.options);
 
         let prompt_tokens = if !req.suffix.is_empty() {
-            if !loaded.supports_insert() {
-                return Err(CoreError::invalid(format!(
-                    "{} does not support insert",
-                    info.tag
-                )));
-            }
+            // Insert capability was validated above, before the
+            // load check, as the incumbent does at schedule time.
             let vocab = loaded.model.vocab();
             let mut toks = vec![vocab.fim_pre()];
             toks.extend(vocab.tokenize(req.prompt.as_bytes(), true, true));
@@ -769,6 +774,29 @@ impl Engine {
             toks.extend(vocab.tokenize(req.suffix.as_bytes(), false, true));
             toks.push(vocab.fim_mid());
             toks
+        } else if loaded.chat_template().is_some() {
+            // The incumbent's chat-like flow for /api/generate
+            // (server/routes.go): with no suffix and no custom
+            // template, a bare prompt on a chat-template seat is
+            // framed by the model's own chat template as a single
+            // user turn — the recorded v03/v07 contexts are exactly
+            // that framing, template-default system included — and
+            // the prompt token count is the framed sequence's. The
+            // pilot's first implementation fed and counted the raw
+            // prompt instead: its counts diverged (want 15/41, got
+            // 5/12), and because the replay stops at the first
+            // diverging checkpoint, those cases' content was never
+            // actually compared. This branch makes both the fed
+            // sequence and the count the framed ones.
+            let messages = vec![ChatMessageIn {
+                role: "user".to_string(),
+                content: req.prompt.clone(),
+                ..Default::default()
+            }];
+            let window =
+                prompt::truncate_chat_messages(loaded, &messages, &[], None, eff.num_ctx, true)?;
+            let rendered = prompt::apply_chat_template(loaded, &window, &[], None)?;
+            prompt::tokenize_prompt(loaded, &rendered)
         } else {
             prompt::prepare_completion_tokens(loaded, &req.prompt, eff.num_ctx, eff.num_keep, true)?
         };
