@@ -41,7 +41,9 @@ CHECKPOINTS = ["status", "model", "done_reason", "message.role",
                "tool_calls", "prompt_eval_count", "eval_count",
                "message.content"]
 
-def send(base, case):
+def send(base, case, grpc_ctx=None):
+    if grpc_ctx is not None:
+        return grpc_send(base, case, grpc_ctx)
     body = case.get("body")
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(base + case["path"], data=data,
@@ -56,6 +58,162 @@ def send(base, case):
             return e.code, json.loads(raw or "{}")
         except json.JSONDecodeError:
             return e.code, {"_raw": raw}
+
+# ---------------- gRPC transport (route-5 pilot, GRPC-SPEC §4.1) --------
+# The corpus gains a gRPC mode: the same cases are translated onto the
+# rose.core.v1 services and the responses normalised back into the HTTP
+# checkpoint shape above, so ONE tolerance law judges both transports.
+# Recording stays an HTTP flow (the recorded file is the reference
+# oracle); gRPC mode is replay-only. Stubs are generated from the repo's
+# proto tree at startup (grpcio-tools) and never committed.
+# Status mapping follows the spec's table (GRPC-SPEC §4.1): the recorded
+# HTTP status is the checkpoint, so gRPC codes map onto it.
+GRPC_STATUS = {"OK": 200, "INVALID_ARGUMENT": 400, "NOT_FOUND": 404,
+               "UNIMPLEMENTED": 501, "FAILED_PRECONDITION": 412,
+               "RESOURCE_EXHAUSTED": 429, "UNAVAILABLE": 503,
+               "DEADLINE_EXCEEDED": 504, "INTERNAL": 500,
+               "CANCELLED": 499, "UNKNOWN": 500}
+DONE_REASON = {0: None, 1: "stop", 2: "length", 3: "tool_calls",
+               4: "unload", 5: "load"}
+ROLE_ENUM = {"system": 1, "user": 2, "assistant": 3, "tool": 4}
+# HTTP options-bag name -> SamplingOptions field (presence preserved:
+# only keys present in the recorded body are set on the message).
+OPTION_FIELDS = {"temperature": "temperature", "top_p": "top_p",
+                 "top_k": "top_k", "seed": "seed",
+                 "num_predict": "max_tokens", "stop": "stop",
+                 "repeat_penalty": "repeat_penalty",
+                 "repeat_last_n": "repeat_last_n",
+                 "presence_penalty": "presence_penalty",
+                 "frequency_penalty": "frequency_penalty",
+                 "min_p": "min_p", "num_ctx": "num_ctx",
+                 "num_keep": "num_keep", "typical_p": "typical_p"}
+
+def grpc_stubs(proto_dir):
+    import os, tempfile
+    import grpc  # noqa: F401  (fail early with a clear import error)
+    from grpc_tools import protoc
+    out = tempfile.mkdtemp(prefix="rose5-stubs-")
+    names = ["common", "chat", "generate", "decision", "embeddings",
+             "models", "residency"]
+    args = ["grpc_tools.protoc", "-I", proto_dir,
+            "--python_out", out, "--grpc_python_out", out] + \
+           [os.path.join("rose", "core", "v1", n + ".proto") for n in names]
+    if protoc.main(args) != 0:
+        raise SystemExit(f"protoc stub generation failed for {proto_dir}")
+    sys.path.insert(0, out)
+    import importlib
+    mods = {}
+    for n in names:
+        mods[n] = importlib.import_module(f"rose.core.v1.{n}_pb2")
+        mods[n + "_grpc"] = importlib.import_module(f"rose.core.v1.{n}_pb2_grpc")
+    return mods
+
+def _options(pb, bag):
+    if not bag:
+        return None
+    kw = {}
+    for http_name, field in OPTION_FIELDS.items():
+        if http_name in bag and bag[http_name] is not None:
+            kw[field] = bag[http_name]
+    return pb.SamplingOptions(**kw) if kw else None
+
+def _format(pb, body):
+    fmt = body.get("format")
+    if fmt == "json":
+        return 1, ""
+    if isinstance(fmt, dict):
+        return 2, json.dumps(fmt)
+    return 0, ""
+
+def _norm_final_common(resp, final):
+    resp["model"] = final.model
+    resp["done_reason"] = DONE_REASON.get(final.done_reason)
+    if final.HasField("usage"):
+        resp["prompt_eval_count"] = final.usage.prompt_eval_count
+        resp["eval_count"] = final.usage.eval_count
+    return resp
+
+def grpc_send(base, case, ctx):
+    import grpc
+    pb = ctx["common"]
+    body = case.get("body") or {}
+    path = case["path"]
+    channel = ctx["channel"]
+    try:
+        if path == "/api/chat":
+            chat = ctx["chat"]; chat_grpc = ctx["chat_grpc"]
+            msgs = []
+            for m in body.get("messages") or []:
+                tcs = []
+                for tc in m.get("tool_calls") or []:
+                    fn = tc.get("function") or {}
+                    tcs.append(pb.ToolCall(
+                        id=tc.get("id", ""), name=fn.get("name", ""),
+                        arguments_json=json.dumps(fn.get("arguments") or {})))
+                msgs.append(pb.ChatMessage(
+                    role=ROLE_ENUM.get(m.get("role"), 0),
+                    content=m.get("content") or "", tool_calls=tcs,
+                    tool_call_id=m.get("tool_call_id", "")))
+            tools = []
+            for t in body.get("tools") or []:
+                fn = t.get("function") or {}
+                tools.append(pb.ToolDef(
+                    name=fn.get("name", ""),
+                    description=fn.get("description", ""),
+                    parameters_json=json.dumps(fn.get("parameters") or {})))
+            fmt, schema = _format(pb, body)
+            req = chat.ChatRequest(model=body.get("model", ""), messages=msgs,
+                                   tools=tools, format=fmt,
+                                   format_schema_json=schema)
+            opts = _options(pb, body.get("options"))
+            if opts is not None:
+                req.options.CopyFrom(opts)
+            if isinstance(body.get("think"), bool):
+                req.think = body["think"]
+            final = None
+            for chunk in chat_grpc.ChatServiceStub(channel).Chat(req, timeout=900):
+                final = chunk
+            resp = {"message": {"role": "assistant",
+                                "content": final.message.content}}
+            tcs = [{"function": {"index": i, "name": tc.name,
+                                 "arguments": json.loads(tc.arguments_json or "{}")}}
+                   for i, tc in enumerate(final.message.tool_calls)]
+            if tcs:
+                resp["message"]["tool_calls"] = tcs
+            return 200, _norm_final_common(resp, final)
+        if path == "/api/generate":
+            gen = ctx["generate"]; gen_grpc = ctx["generate_grpc"]
+            fmt, schema = _format(pb, body)
+            req = gen.GenerateRequest(model=body.get("model", ""),
+                                      prompt=body.get("prompt") or "",
+                                      suffix=body.get("suffix") or "",
+                                      format=fmt, format_schema_json=schema)
+            opts = _options(pb, body.get("options"))
+            if opts is not None:
+                req.options.CopyFrom(opts)
+            final = None
+            for chunk in gen_grpc.GenerateServiceStub(channel).Generate(req, timeout=900):
+                final = chunk
+            resp = {"response": final.response}
+            return 200, _norm_final_common(resp, final)
+        if path == "/api/show":
+            models_grpc = ctx["models_grpc"]
+            models_grpc.ModelServiceStub(channel).ShowModel(
+                ctx["models"].ShowModelRequest(model=body.get("model", "")),
+                timeout=900)
+            return 200, {}
+        if path == "/api/embed":
+            emb_grpc = ctx["embeddings_grpc"]
+            inp = body.get("input")
+            inputs = inp if isinstance(inp, list) else [inp]
+            emb_grpc.EmbeddingServiceStub(channel).Embed(
+                ctx["embeddings"].EmbedRequest(model=body.get("model", ""),
+                                               input=inputs),
+                timeout=900)
+            return 200, {}
+        return 404, {}
+    except grpc.RpcError as e:
+        return GRPC_STATUS.get(e.code().name, 500), {}
 
 def norm_tool_calls(tcs):
     """Tool-call ids are random per call (runner protocol) — a volatile
@@ -111,7 +269,28 @@ def main():
     ap.add_argument("--out", default="corpus-recorded.jsonl")
     ap.add_argument("--recorded", default="corpus-recorded.jsonl")
     ap.add_argument("--strict-content", action="store_true")
+    ap.add_argument("--transport", choices=["http", "grpc"], default="http",
+                    help="grpc: replay the cases against a rose.core.v1 "
+                         "endpoint (--base is the channel target, e.g. "
+                         "unix:///path/rose5.sock); record stays http-only")
+    ap.add_argument("--proto-dir", default=None,
+                    help="rose/core/v1 proto root for stub generation "
+                         "(default: ../../route5/proto from this file)")
     args = ap.parse_args()
+
+    grpc_ctx = None
+    if args.transport == "grpc":
+        if args.mode == "record":
+            print("record mode is HTTP-only: the recorded file is the "
+                  "reference oracle", file=sys.stderr)
+            return 2
+        import os
+        import grpc
+        proto_dir = args.proto_dir or os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            "..", "..", "route5", "proto")
+        grpc_ctx = grpc_stubs(proto_dir)
+        grpc_ctx["channel"] = grpc.insecure_channel(args.base)
 
     if args.mode == "record":
         n = 0
@@ -149,7 +328,7 @@ def main():
         rec = recorded[cid]
         case = {"method": rec["request"]["method"], "path": rec["request"]["path"],
                 "body": rec["request"]["body"]}
-        status, resp = send(args.base, case)
+        status, resp = send(args.base, case, grpc_ctx)
         got = checkpoints(status, resp)
         want = dict(rec["checkpoints"])
         # Corpora recorded before id-normalisation carry raw ids; normalise

@@ -6,6 +6,7 @@ description = "Generated stubs for the rose.core.v1 contract (GRPC-SPEC §1). Th
 
 [dependencies]
 tonic = { workspace = true }
+tonic-prost = "0.14"
 prost = { workspace = true }
 
 [build-dependencies]
