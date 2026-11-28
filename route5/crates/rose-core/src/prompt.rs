@@ -88,19 +88,117 @@ fn tools_value(tools: &[ToolDefIn]) -> Value {
             let params: Value = if t.parameters_json.trim().is_empty() {
                 json!({"type": "object", "properties": {}})
             } else {
-                serde_json::from_str(&t.parameters_json).unwrap_or(Value::Null)
+                serde_json::from_str(&t.parameters_json)
+                    .map(|v| go_parameters(&v))
+                    .unwrap_or(Value::Null)
             };
+            // ToolFunction's description is omitempty in Go: an
+            // empty description leaves the object entirely.
+            let mut function = Map::new();
+            function.insert("name".into(), Value::String(t.name.clone()));
+            if !t.description.is_empty() {
+                function.insert("description".into(), Value::String(t.description.clone()));
+            }
+            function.insert("parameters".into(), params);
             json!({
                 "type": "function",
-                "function": {
-                    "name": t.name,
-                    "description": t.description,
-                    "parameters": params,
-                }
+                "function": Value::Object(function),
             })
         })
         .collect();
     Value::Array(arr)
+}
+
+/// A tool's parameters object as the incumbent forwards it. Rose
+/// re-marshals tools through its Go api structs before llama-server
+/// renders them (llm/llama_server.go: body["tools"] = req.Tools),
+/// so the template sees Go's field order, not the request's
+/// document order: ToolFunctionParameters (api/types.go) marshals
+/// type, $defs, items, required, properties — in that order, with
+/// unknown keys dropped and properties always present (a nil
+/// properties map marshals as null). The recorded corpus proves
+/// the point: every tools case's prompt count is one token off
+/// until the parameters object takes this shape.
+fn go_parameters(params: &Value) -> Value {
+    let Value::Object(obj) = params else {
+        return params.clone();
+    };
+    let mut out = Map::new();
+    for key in ["type", "$defs", "items", "required"] {
+        if let Some(v) = obj.get(key) {
+            out.insert(key.into(), v.clone());
+        }
+    }
+    match obj.get("properties") {
+        Some(Value::Object(props)) => {
+            let mut mapped = Map::new();
+            for (name, prop) in props {
+                mapped.insert(name.clone(), go_property(prop));
+            }
+            out.insert("properties".into(), Value::Object(mapped));
+        }
+        Some(other) => {
+            out.insert("properties".into(), other.clone());
+        }
+        None => {
+            out.insert("properties".into(), Value::Null);
+        }
+    }
+    Value::Object(out)
+}
+
+/// One schema property as ToolProperty marshals it (api/types.go):
+/// anyOf, type, items, description, enum, properties, required —
+/// all omitempty, unknown keys dropped. The type is a
+/// PropertyType: a bare string when it names exactly one type,
+/// an array otherwise (its MarshalJSON).
+fn go_property(prop: &Value) -> Value {
+    let Value::Object(obj) = prop else {
+        return prop.clone();
+    };
+    let mut out = Map::new();
+    if let Some(v) = obj.get("anyOf") {
+        let mapped = match v {
+            Value::Array(items) => Value::Array(items.iter().map(go_property).collect()),
+            other => other.clone(),
+        };
+        out.insert("anyOf".into(), mapped);
+    }
+    if let Some(v) = obj.get("type") {
+        out.insert("type".into(), go_property_type(v));
+    }
+    for key in ["items", "description", "enum"] {
+        if let Some(v) = obj.get(key) {
+            out.insert(key.into(), v.clone());
+        }
+    }
+    if let Some(v) = obj.get("properties") {
+        let mapped = match v {
+            Value::Object(props) => {
+                let mut m = Map::new();
+                for (name, sub) in props {
+                    m.insert(name.clone(), go_property(sub));
+                }
+                Value::Object(m)
+            }
+            other => other.clone(),
+        };
+        out.insert("properties".into(), mapped);
+    }
+    if let Some(v) = obj.get("required") {
+        out.insert("required".into(), v.clone());
+    }
+    Value::Object(out)
+}
+
+/// PropertyType's marshal shape: one named type is a bare string,
+/// any other count is an array of the names.
+fn go_property_type(v: &Value) -> Value {
+    match v {
+        Value::String(_) => v.clone(),
+        Value::Array(items) if items.len() == 1 => items[0].clone(),
+        other => other.clone(),
+    }
 }
 
 /// The template environment for chat renders: minijinja plus the
@@ -1027,5 +1125,50 @@ mod tojson_tests {
         // fails the render, as an UnknownFilter error.
         let err = render("{{ v | nosuchfilter }}", serde_json::json!({"v": 1})).unwrap_err();
         assert_eq!(err.kind(), minijinja::ErrorKind::UnknownFilter);
+    }
+}
+
+#[cfg(test)]
+mod go_parameters_tests {
+    use super::go_parameters;
+
+    fn norm(v: serde_json::Value) -> String {
+        serde_json::to_string(&go_parameters(&v)).unwrap()
+    }
+
+    #[test]
+    fn parameters_take_go_field_order() {
+        // The corpus tools shape: document order type/properties/
+        // required becomes Go's type/required/properties — the
+        // one-token prompt-count difference on every tools case.
+        assert_eq!(
+            norm(serde_json::json!({"type": "object",
+                "properties": {"city": {"type": "string"}},
+                "required": ["city"]})),
+            "{\"type\":\"object\",\"required\":[\"city\"],\
+             \"properties\":{\"city\":{\"type\":\"string\"}}}"
+        );
+    }
+
+    #[test]
+    fn unknown_keys_drop_and_properties_always_present() {
+        assert_eq!(
+            norm(serde_json::json!({"type": "object", "additionalProperties": false})),
+            "{\"type\":\"object\",\"properties\":null}"
+        );
+    }
+
+    #[test]
+    fn property_shape_recurses() {
+        assert_eq!(
+            norm(serde_json::json!({"type": "object", "properties": {
+                "unit": {"type": ["string"], "description": "Unit", "bogus": 1},
+                "opts": {"type": "object",
+                         "properties": {"n": {"type": "integer"}},
+                         "required": ["n"]}}})),
+            "{\"type\":\"object\",\"properties\":{\
+             \"unit\":{\"type\":\"string\",\"description\":\"Unit\"},\
+             \"opts\":{\"type\":\"object\",\"properties\":{\"n\":{\"type\":\"integer\"}},\"required\":[\"n\"]}}}"
+        );
     }
 }
