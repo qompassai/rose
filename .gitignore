@@ -21,3 +21,7 @@ integration/testdata/models/
 # v0.6.3-era snapshot imported 180 cache files into history).
 .cache/
 .zig-cache/
+
+# Nix flake build outputs
+result
+.direnv/
