@@ -4,10 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -34,7 +32,6 @@ import (
 	"github.com/olekukonko/tablewriter"
 	"github.com/pkg/browser"
 	"github.com/spf13/cobra"
-	"golang.org/x/crypto/ssh"
 	"golang.org/x/sync/errgroup"
 	"golang.org/x/term"
 
@@ -2237,17 +2234,14 @@ func generate(cmd *cobra.Command, opts runOptions) error {
 }
 
 func RunServer(_ *cobra.Command, _ []string) error {
-	// Preflight the strict endpoint and TLS configuration before any local
-	// state (the signing keypair) is created or a socket is opened.
+	// Preflight the strict endpoint and TLS configuration before a socket
+	// is opened. Serving never provisions the identity keypair; identity
+	// provisioning is explicit (`rose identity-key`).
 	host, err := envconfig.HostURL()
 	if err != nil {
 		return err
 	}
 	if _, err := transport.ServerTLSConfig(host, envconfig.TLSFiles()); err != nil {
-		return err
-	}
-
-	if err := initializeKeypair(); err != nil {
 		return err
 	}
 
@@ -2263,52 +2257,6 @@ func RunServer(_ *cobra.Command, _ []string) error {
 	}
 
 	return err
-}
-
-func initializeKeypair() error {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return err
-	}
-
-	privKeyPath := filepath.Join(home, ".rose", "id_ed25519")
-	pubKeyPath := filepath.Join(home, ".rose", "id_ed25519.pub")
-
-	_, err = os.Stat(privKeyPath)
-	if os.IsNotExist(err) {
-		fmt.Printf("Couldn't find '%s'. Generating new private key.\n", privKeyPath)
-		cryptoPublicKey, cryptoPrivateKey, err := ed25519.GenerateKey(rand.Reader)
-		if err != nil {
-			return err
-		}
-
-		privateKeyBytes, err := ssh.MarshalPrivateKey(cryptoPrivateKey, "")
-		if err != nil {
-			return err
-		}
-
-		if err := os.MkdirAll(filepath.Dir(privKeyPath), 0o755); err != nil {
-			return fmt.Errorf("could not create directory %w", err)
-		}
-
-		if err := os.WriteFile(privKeyPath, pem.EncodeToMemory(privateKeyBytes), 0o600); err != nil {
-			return err
-		}
-
-		sshPublicKey, err := ssh.NewPublicKey(cryptoPublicKey)
-		if err != nil {
-			return err
-		}
-
-		publicKeyBytes := ssh.MarshalAuthorizedKey(sshPublicKey)
-
-		if err := os.WriteFile(pubKeyPath, publicKeyBytes, 0o644); err != nil {
-			return err
-		}
-
-		fmt.Printf("Your new public key is: \n\n%s\n", publicKeyBytes)
-	}
-	return nil
 }
 
 func checkServerHeartbeat(cmd *cobra.Command, _ []string) error {
@@ -2749,6 +2697,14 @@ func NewCLI() *cobra.Command {
 		RunE:  RegistryKeyHandler,
 	}
 
+	identityKeyCmd := &cobra.Command{
+		Use:   "identity-key",
+		Short: "Provision the identity key (~/.rose/id_ed25519)",
+		Args:  cobra.ExactArgs(0),
+		RunE:  IdentityKeyHandler,
+	}
+	identityKeyCmd.Flags().Bool("adopt", false, "Ratify an existing identity keypair in place instead of provisioning a new one")
+
 	envVars := envconfig.AsMap()
 
 	envs := []envconfig.EnvVar{envVars["ROSE_HOST"]}
@@ -2819,6 +2775,7 @@ func NewCLI() *cobra.Command {
 		runnerCmd,
 		gpuDiscoverCmd,
 		registryKeyCmd,
+		identityKeyCmd,
 		launch.LaunchCmd(checkServerHeartbeat, runInteractiveTUI),
 	)
 

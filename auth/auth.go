@@ -88,12 +88,19 @@ func loadSSHSigner() (ssh.Signer, error) {
 func loadSSHSignerNamed(name string) (ssh.Signer, error) {
 	root, err := openRoseRoot()
 	if err != nil {
+		if name == defaultPrivateKey {
+			err = identityKeyError(err)
+		}
 		return nil, err
 	}
 	defer root.Close()
 	encoded, err := readPrivateFile(root, name, maxSSHPrivateKeyBytes)
 	if err != nil {
-		return nil, fmt.Errorf("read SSH private key: %w", err)
+		err = fmt.Errorf("read SSH private key: %w", err)
+		if name == defaultPrivateKey {
+			err = identityKeyError(err)
+		}
+		return nil, err
 	}
 	defer clear(encoded)
 	signer, err := ssh.ParsePrivateKey(encoded)

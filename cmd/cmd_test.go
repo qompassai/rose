@@ -21,6 +21,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/qompassai/rose/api"
+	"github.com/qompassai/rose/auth"
 	"github.com/qompassai/rose/manifest"
 	"github.com/qompassai/rose/parser"
 	"github.com/qompassai/rose/progress"
@@ -1486,7 +1487,9 @@ func TestPushHandler(t *testing.T) {
 			tmpDir := t.TempDir()
 			t.Setenv("HOME", tmpDir)
 			t.Setenv("USERPROFILE", tmpDir)
-			initializeKeypair()
+			if _, err := auth.ProvisionIdentityKeypair(); err != nil {
+				t.Fatal(err)
+			}
 
 			cmd := &cobra.Command{}
 			cmd.Flags().Bool("insecure", false, "")
