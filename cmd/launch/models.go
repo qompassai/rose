@@ -7,12 +7,9 @@ import (
 	"math"
 	"net/http"
 	"os"
-	"os/exec"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/qompassai/rose/api"
 	"github.com/qompassai/rose/cmd/config"
@@ -152,106 +149,6 @@ const (
 	// missingModelFail returns an error for missing local models without prompting.
 	missingModelFail
 )
-
-// OpenBrowser opens the URL in the user's browser.
-func OpenBrowser(url string) {
-	switch runtime.GOOS {
-	case "darwin":
-		_ = exec.Command("open", url).Start()
-	case "linux":
-		// Skip on headless systems where no display server is available
-		if os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") == "" {
-			return
-		}
-		_ = exec.Command("xdg-open", url).Start()
-	case "windows":
-		_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", url).Start()
-	}
-}
-
-// ensureAuth ensures the user is signed in before cloud-backed models run.
-func ensureAuth(ctx context.Context, client *api.Client, cloudModels map[string]bool, selected []string) error {
-	var selectedCloudModels []string
-	for _, m := range selected {
-		if cloudModels[m] {
-			selectedCloudModels = append(selectedCloudModels, m)
-		}
-	}
-	if len(selectedCloudModels) == 0 {
-		return nil
-	}
-	return ensureCloudAuth(ctx, client, strings.Join(selectedCloudModels, ", "))
-}
-
-func ensureCloudAuth(ctx context.Context, client *api.Client, modelList string) error {
-	if disabled, known := cloudStatusDisabled(ctx, client); known && disabled {
-		return errors.New(internalcloud.DisabledError("remote inference is unavailable"))
-	}
-
-	user, err := whoamiWithTimeout(ctx, client)
-	if err == nil && user != nil && user.Name != "" {
-		return nil
-	}
-
-	var aErr api.AuthorizationError
-	if err != nil && !errors.As(err, &aErr) {
-		return nil
-	}
-	if err == nil || aErr.SigninURL == "" {
-		return fmt.Errorf("%s requires sign in", modelList)
-	}
-
-	if DefaultSignIn != nil {
-		_, err := DefaultSignIn(modelList, aErr.SigninURL)
-		if errors.Is(err, ErrCancelled) {
-			return ErrCancelled
-		}
-		if err != nil {
-			return fmt.Errorf("%s requires sign in", modelList)
-		}
-		return nil
-	}
-
-	yes, err := ConfirmPrompt(fmt.Sprintf("sign in to use %s?", modelList))
-	if errors.Is(err, ErrCancelled) {
-		return ErrCancelled
-	}
-	if err != nil {
-		return err
-	}
-	if !yes {
-		return ErrCancelled
-	}
-
-	fmt.Fprintf(os.Stderr, "\nTo sign in, navigate to:\n    %s\n\n", aErr.SigninURL)
-	OpenBrowser(aErr.SigninURL)
-
-	spinnerFrames := []string{"|", "/", "-", "\\"}
-	frame := 0
-	fmt.Fprintf(os.Stderr, "\033[90mwaiting for sign in to complete... %s\033[0m", spinnerFrames[0])
-
-	ticker := time.NewTicker(200 * time.Millisecond)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			fmt.Fprintf(os.Stderr, "\r\033[K")
-			return ctx.Err()
-		case <-ticker.C:
-			frame++
-			fmt.Fprintf(os.Stderr, "\r\033[90mwaiting for sign in to complete... %s\033[0m", spinnerFrames[frame%len(spinnerFrames)])
-
-			if frame%10 == 0 {
-				u, err := whoamiWithTimeout(ctx, client)
-				if err == nil && u != nil && u.Name != "" {
-					fmt.Fprintf(os.Stderr, "\r\033[K\033[A\r\033[K\033[1msigned in:\033[0m %s\n", u.Name)
-					return nil
-				}
-			}
-		}
-	}
-}
 
 // showOrPullWithPolicy checks if a model exists and applies the provided missing-model policy.
 func showOrPullWithPolicy(ctx context.Context, client *api.Client, model string, policy missingModelPolicy, isCloudModel bool) error {

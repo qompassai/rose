@@ -98,15 +98,15 @@ func runTokenExchange(t *testing.T, realm *tokenRealm) (string, error) {
 	return getAuthorizationToken(ctx, challenge, strings.TrimPrefix(ts.URL, "http://"))
 }
 
-func TestRegistryExchangeDefaultsToIdentityKey(t *testing.T) {
-	for _, value := range []string{"", "identity"} {
+func TestRegistryExchangeDefaultsToRegistryKey(t *testing.T) {
+	for _, value := range []string{"", "registry"} {
 		t.Run(fmt.Sprintf("ROSE_REGISTRY_KEY=%q", value), func(t *testing.T) {
 			home := registryTestHome(t)
 			identityPub := writeRegistryTestKey(t, home, "id_ed25519")
-			writeRegistryTestKey(t, home, "registry_ed25519")
+			registryPub := writeRegistryTestKey(t, home, "registry_ed25519")
 			t.Setenv("ROSE_REGISTRY_KEY", value)
 
-			realm := &tokenRealm{wantPub: identityPub}
+			realm := &tokenRealm{wantPub: registryPub, rejectPub: identityPub}
 			token, err := runTokenExchange(t, realm)
 			if err != nil {
 				t.Fatalf("exchange failed: %v (realm: %s)", err, realm.verifyErr)
@@ -118,13 +118,13 @@ func TestRegistryExchangeDefaultsToIdentityKey(t *testing.T) {
 	}
 }
 
-func TestRegistryExchangeUsesRegistryKeyWhenSelected(t *testing.T) {
+func TestRegistryExchangeUsesIdentityKeyWhenSelected(t *testing.T) {
 	home := registryTestHome(t)
 	identityPub := writeRegistryTestKey(t, home, "id_ed25519")
 	registryPub := writeRegistryTestKey(t, home, "registry_ed25519")
-	t.Setenv("ROSE_REGISTRY_KEY", "registry")
+	t.Setenv("ROSE_REGISTRY_KEY", "identity")
 
-	realm := &tokenRealm{wantPub: registryPub, rejectPub: identityPub}
+	realm := &tokenRealm{wantPub: identityPub, rejectPub: registryPub}
 	token, err := runTokenExchange(t, realm)
 	if err != nil {
 		t.Fatalf("exchange failed: %v (realm: %s)", err, realm.verifyErr)
@@ -137,7 +137,7 @@ func TestRegistryExchangeUsesRegistryKeyWhenSelected(t *testing.T) {
 func TestRegistryExchangeRegistryKeyMissingFailsClosed(t *testing.T) {
 	home := registryTestHome(t)
 	writeRegistryTestKey(t, home, "id_ed25519") // identity only
-	t.Setenv("ROSE_REGISTRY_KEY", "registry")
+	t.Setenv("ROSE_REGISTRY_KEY", "")
 
 	realm := &tokenRealm{wantPub: "ssh-ed25519 AAAA"}
 	_, err := runTokenExchange(t, realm)

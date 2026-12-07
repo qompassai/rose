@@ -1116,9 +1116,6 @@ func (w *WebSearchResponsesWriter) writeWebSearchError(err error, usage api.Metr
 	case errors.As(err, &authorizationError):
 		status = authorizationError.StatusCode
 		errorCode = "authentication_error"
-		if authorizationError.SigninURL != "" {
-			message += "; sign in at " + authorizationError.SigninURL
-		}
 	case errors.As(err, &statusError):
 		status = statusError.StatusCode
 		if status == http.StatusTooManyRequests {
@@ -1158,14 +1155,13 @@ func (w *WebSearchResponsesWriter) writeWebSearchError(err error, usage api.Metr
 
 func decodeWebSearchResponseError(status int, data []byte) error {
 	var response struct {
-		Error     string `json:"error"`
-		SigninURL string `json:"signin_url"`
+		Error string `json:"error"`
 	}
 	if err := json.Unmarshal(data, &response); err != nil {
 		response.Error = string(data)
 	}
 	if status == http.StatusUnauthorized {
-		return api.AuthorizationError{StatusCode: status, Status: response.Error, SigninURL: response.SigninURL}
+		return api.AuthorizationError{StatusCode: status, Status: response.Error}
 	}
 	return api.StatusError{StatusCode: status, ErrorMessage: response.Error}
 }

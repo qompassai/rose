@@ -250,8 +250,6 @@ var (
 	SchedSpread = Bool("ROSE_SCHED_SPREAD")
 	// ContextLength sets the default context length
 	ContextLength = Uint("ROSE_CONTEXT_LENGTH", 0)
-	// Auth enables authentication between the Rose client and server
-	UseAuth = Bool("ROSE_AUTH")
 	// EnableVulkan controls Vulkan backend discovery.
 	EnableVulkan = BoolWithDefault("ROSE_VULKAN")
 	// EnableIntegratedGPU controls whether integrated GPUs may be selected.

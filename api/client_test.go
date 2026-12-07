@@ -487,7 +487,7 @@ func TestClientWebSearchExperimentalErrors(t *testing.T) {
 		assertError func(*testing.T, error)
 	}{
 		{
-			name:   "unauthorized retains sign in URL",
+			name:   "unauthorized retains status",
 			status: http.StatusUnauthorized,
 			body:   `{"error":"unauthorized","signin_url":"https://ollama.com/signin/example"}`,
 			assertError: func(t *testing.T, err error) {
@@ -496,7 +496,7 @@ func TestClientWebSearchExperimentalErrors(t *testing.T) {
 				if !errors.As(err, &authErr) {
 					t.Fatalf("error = %T, want AuthorizationError", err)
 				}
-				if authErr.StatusCode != http.StatusUnauthorized || authErr.SigninURL != "https://ollama.com/signin/example" {
+				if authErr.StatusCode != http.StatusUnauthorized {
 					t.Fatalf("authorization error = %#v", authErr)
 				}
 			},
@@ -614,8 +614,6 @@ func TestClientSendsAPIToken(t *testing.T) {
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("ROSE_API_TOKEN", tt.token)
-			// Keep the signed-token path out of this test.
-			t.Setenv("ROSE_AUTH", "")
 
 			var gotAuth []string
 			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

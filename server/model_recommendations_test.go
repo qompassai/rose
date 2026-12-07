@@ -2,11 +2,7 @@ package server
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
-	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"io"
 	"net/http"
@@ -24,7 +20,6 @@ import (
 	"github.com/qompassai/rose/api"
 	"github.com/qompassai/rose/envconfig"
 	"github.com/qompassai/rose/format"
-	"golang.org/x/crypto/ssh"
 )
 
 func TestModelRecommendationsDefaultOrder(t *testing.T) {
@@ -84,10 +79,9 @@ func TestModelRecommendationsCacheRefreshAppliesServerSideChanges(t *testing.T) 
 		if got := req.URL.Scheme + "://" + req.URL.Host + req.URL.Path; got != modelRecommendationsURL {
 			t.Fatalf("url = %q, want %q", got, modelRecommendationsURL)
 		}
-		if query := req.URL.Query(); len(query) != 1 || query.Get("ts") == "" {
-			t.Fatalf("query does not contain only the signed timestamp: %q", req.URL.RawQuery)
+		if got := req.Header.Get("Authorization"); got != "" {
+			t.Fatalf("model recommendations request is signed, want unsigned fetch: %q", got)
 		}
-		verifySignedOllamaRequest(t, req)
 
 		calls++
 		payload := api.ModelRecommendationsResponse{Recommendations: first}
@@ -133,38 +127,6 @@ func TestModelRecommendationsCacheRefreshAppliesServerSideChanges(t *testing.T) 
 	}
 	if !slices.Equal(snapshot.Recommendations, second) {
 		t.Fatalf("snapshot recommendations = %#v, want %#v", snapshot.Recommendations, second)
-	}
-}
-
-func TestModelRecommendationsCacheSigningFailurePreservesCurrentData(t *testing.T) {
-	setupModelRecommendationsTestEnv(t, "")
-
-	previousSigner := recommendationsSignRequest
-	recommendationsSignRequest = func(context.Context, *http.Request) error {
-		return errors.New("signing unavailable")
-	}
-	t.Cleanup(func() {
-		recommendationsSignRequest = previousSigner
-	})
-
-	called := false
-	cache := newModelRecommendationsCache()
-	stable := []api.ModelRecommendation{{Model: "stable-local", Description: "stable desc", VRAMBytes: 2 * format.GigaByte}}
-	cache.set(stable)
-	cache.client = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
-		called = true
-		return jsonHTTPResponse(http.StatusOK, `{"recommendations":[{"model":"unexpected","description":"unexpected"}]}`), nil
-	})}
-
-	err := cache.refresh(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "signing unavailable") {
-		t.Fatalf("refresh error = %v, want signing failure", err)
-	}
-	if called {
-		t.Fatal("model recommendations request was sent unsigned")
-	}
-	if got := cache.Get(); !slices.Equal(got, stable) {
-		t.Fatalf("recommendations changed on signing failure: got %#v, want %#v", got, stable)
 	}
 }
 
@@ -612,7 +574,6 @@ func setupModelRecommendationsTestEnv(t *testing.T, noCloudEnv string) {
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("HOMEDRIVE", filepath.VolumeName(home))
 	t.Setenv("HOMEPATH", strings.TrimPrefix(home, filepath.VolumeName(home)))
-	writeTestOllamaPrivateKey(t, home)
 
 	// Use explicit false rather than empty to avoid platform/env ambiguity.
 	if noCloudEnv == "" {
@@ -621,49 +582,6 @@ func setupModelRecommendationsTestEnv(t *testing.T, noCloudEnv string) {
 	t.Setenv("ROSE_NO_CLOUD", noCloudEnv)
 	envconfig.ReloadServerConfig()
 	t.Cleanup(envconfig.ReloadServerConfig)
-}
-
-func writeTestOllamaPrivateKey(t *testing.T, home string) {
-	t.Helper()
-	_, privateKey, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	privateKeyBlock, err := ssh.MarshalPrivateKey(privateKey, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyPath := filepath.Join(home, ".rose", "id_ed25519")
-	if err := os.MkdirAll(filepath.Dir(keyPath), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(keyPath, pem.EncodeToMemory(privateKeyBlock), 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func verifySignedOllamaRequest(t *testing.T, req *http.Request) {
-	t.Helper()
-	parts := strings.Split(req.Header.Get("Authorization"), ":")
-	if len(parts) != 2 {
-		t.Fatal("model recommendations request is missing public-key identity")
-	}
-	publicKeyData, err := base64.StdEncoding.DecodeString(parts[0])
-	if err != nil {
-		t.Fatal("model recommendations request contains an invalid public key")
-	}
-	publicKey, err := ssh.ParsePublicKey(publicKeyData)
-	if err != nil {
-		t.Fatal("model recommendations request contains an invalid public key")
-	}
-	signatureData, err := base64.StdEncoding.DecodeString(parts[1])
-	if err != nil {
-		t.Fatal("model recommendations request contains an invalid signature")
-	}
-	challenge := []byte(req.Method + "," + req.URL.RequestURI())
-	if err := publicKey.Verify(challenge, &ssh.Signature{Format: publicKey.Type(), Blob: signatureData}); err != nil {
-		t.Fatal("model recommendations signature does not cover its complete request URI")
-	}
 }
 
 func withModelRecommendationsReadRefreshCooldown(t *testing.T, d time.Duration) {

@@ -173,20 +173,12 @@ func TestLaunchIntegration_ClaudeDesktopDoesNotRequireLocalCloudSignIn(t *testin
 		case "/api/status":
 			w.WriteHeader(http.StatusNotFound)
 			fmt.Fprint(w, `{"error":"not found"}`)
-		case "/api/me":
-			w.WriteHeader(http.StatusUnauthorized)
-			fmt.Fprint(w, `{"error":"unauthorized","signin_url":"https://example.com/signin"}`)
 		default:
 			http.NotFound(w, r)
 		}
 	}))
 	defer srv.Close()
 	t.Setenv("ROSE_HOST", srv.URL)
-
-	DefaultSignIn = func(modelName, signInURL string) (string, error) {
-		t.Fatalf("Claude Desktop launch should not require Rose Cloud sign-in, got %s at %s", modelName, signInURL)
-		return "", nil
-	}
 
 	var openCalls int
 	withClaudeDesktopProcessHooks(t,

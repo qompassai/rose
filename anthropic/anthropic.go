@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/qompassai/rose/api"
-	"github.com/qompassai/rose/auth"
 	internalcloud "github.com/qompassai/rose/internal/cloud"
 	"github.com/qompassai/rose/logutil"
 	"github.com/qompassai/rose/types/model"
@@ -1258,25 +1257,12 @@ func WebSearch(ctx context.Context, query string, maxResults int) (*OllamaWebSea
 	q.Set("ts", strconv.FormatInt(time.Now().Unix(), 10))
 	searchURL.RawQuery = q.Encode()
 
-	signature := ""
-	if strings.EqualFold(searchURL.Hostname(), "ollama.com") {
-		challenge := fmt.Sprintf("%s,%s", http.MethodPost, searchURL.RequestURI())
-		signature, err = auth.Sign(ctx, []byte(challenge))
-		if err != nil {
-			return nil, fmt.Errorf("failed to sign web search request: %w", err)
-		}
-	}
-	logutil.TraceContext(ctx, "anthropic: web search auth", "signed", signature != "")
-
 	req, err := http.NewRequestWithContext(ctx, "POST", searchURL.String(), bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create web search request: %w", err)
 	}
 
 	req.Header.Set("Content-Type", "application/json")
-	if signature != "" {
-		req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", signature))
-	}
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {

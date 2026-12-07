@@ -132,8 +132,12 @@ func TestWebSearchResponsesWriterNonStreamingAuthorizationError(t *testing.T) {
 	if recorder.Code != http.StatusUnauthorized {
 		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusUnauthorized)
 	}
-	if body := recorder.Body.String(); !strings.Contains(body, "https://ollama.com/signin") {
-		t.Fatalf("missing sign-in URL: %s", body)
+	body := recorder.Body.String()
+	if !strings.Contains(body, "sign in required") {
+		t.Fatalf("missing authorization error message: %s", body)
+	}
+	if strings.Contains(body, "ollama.com/signin") {
+		t.Fatalf("sign-in URL must not be propagated after realm removal: %s", body)
 	}
 }
 
@@ -155,8 +159,11 @@ func TestWebSearchResponsesWriterStreamingAuthorizationError(t *testing.T) {
 		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusOK)
 	}
 	body := recorder.Body.String()
-	if !strings.Contains(body, "response.failed") || !strings.Contains(body, "https://ollama.com/signin") {
+	if !strings.Contains(body, "response.failed") || !strings.Contains(body, "sign in required") {
 		t.Fatalf("missing streaming authorization error: %s", body)
+	}
+	if strings.Contains(body, "ollama.com/signin") {
+		t.Fatalf("sign-in URL must not be propagated after realm removal: %s", body)
 	}
 }
 
@@ -212,7 +219,7 @@ func TestWebSearchResponsesWriterPreservesFollowUpErrors(t *testing.T) {
 		body       string
 		wantInBody string
 	}{
-		{name: "authorization", status: http.StatusUnauthorized, body: `{"error":"sign in required","signin_url":"https://ollama.com/signin/followup"}`, wantInBody: "https://ollama.com/signin/followup"},
+		{name: "authorization", status: http.StatusUnauthorized, body: `{"error":"sign in required","signin_url":"https://ollama.com/signin/followup"}`, wantInBody: "401 Unauthorized"},
 		{name: "rate limit", status: http.StatusTooManyRequests, body: `{"error":"slow down"}`, wantInBody: "slow down"},
 	}
 

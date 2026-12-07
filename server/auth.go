@@ -52,18 +52,18 @@ func (r registryChallenge) URL() (*url.URL, error) {
 }
 
 // signRegistryExchange signs the registry token-exchange payload with
-// the key selected by ROSE_REGISTRY_KEY: "registry" uses the dedicated
-// registry key (auth.SignRegistry, provisioned explicitly by
-// `rose registry-key`); "" and "identity" use the identity key, exactly
-// as before the separation. Any other value is a configuration error —
-// the exchange never silently falls back to a key the operator did not
+// the key selected by ROSE_REGISTRY_KEY: "" and "registry" use the
+// dedicated registry key (auth.SignRegistry, provisioned explicitly by
+// `rose registry-key`); "identity" uses the identity key, for a realm
+// that enrolled it. Any other value is a configuration error — the
+// exchange never silently falls back to a key the operator did not
 // select.
 func signRegistryExchange(ctx context.Context, data []byte) (string, error) {
 	switch value := envconfig.RegistryKey(); value {
-	case "", "identity":
-		return auth.Sign(ctx, data)
-	case "registry":
+	case "", "registry":
 		return auth.SignRegistry(ctx, data)
+	case "identity":
+		return auth.Sign(ctx, data)
 	default:
 		return "", fmt.Errorf("invalid ROSE_REGISTRY_KEY value %q: must be \"identity\" or \"registry\"", value)
 	}

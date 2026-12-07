@@ -24,10 +24,7 @@ import (
 	"net/http"
 	"net/url"
 	"runtime"
-	"strconv"
-	"time"
 
-	"github.com/qompassai/rose/auth"
 	"github.com/qompassai/rose/envconfig"
 	"github.com/qompassai/rose/format"
 	"github.com/qompassai/rose/internal/transport"
@@ -97,32 +94,14 @@ func NewClient(base *url.URL, http *http.Client) *Client {
 	}
 }
 
-func getAuthorizationToken(ctx context.Context, challenge string) (string, error) {
-	token, err := auth.Sign(ctx, []byte(challenge))
-	if err != nil {
-		return "", err
-	}
-	return token, nil
-}
-
-// setAuthorizationHeader sets the request's Authorization header.
-//
-// A configured ROSE_API_TOKEN (envconfig.APIToken) takes precedence:
-// it is the credential the Rose server's API-token middleware checks,
-// sent in the standard "Bearer <token>" form. It is a different
-// mechanism from the signed token (ROSE_AUTH / ollama.com): when an
-// API token is configured it replaces the signed token on requests
-// this client makes, so the two should not be combined. With no API
-// token set, behavior is exactly as before — the signed token is used
-// when present, and no Authorization header is sent otherwise.
-func setAuthorizationHeader(request *http.Request, signedToken string) {
+// setAuthorizationHeader sets the request's Authorization header from
+// a configured ROSE_API_TOKEN (envconfig.APIToken): it is the
+// credential the Rose server's API-token middleware checks, sent in
+// the standard "Bearer <token>" form. With no API token set, no
+// Authorization header is sent.
+func setAuthorizationHeader(request *http.Request) {
 	if apiToken := envconfig.APIToken(); apiToken != "" {
 		request.Header.Set("Authorization", "Bearer "+apiToken)
-		return
-	}
-
-	if signedToken != "" {
-		request.Header.Set("Authorization", signedToken)
 	}
 }
 
@@ -148,20 +127,6 @@ func (c *Client) do(ctx context.Context, method, path string, reqData, respData 
 
 	requestURL := c.base.JoinPath(path)
 
-	var token string
-	if envconfig.UseAuth() || c.base.Hostname() == "ollama.com" {
-		now := strconv.FormatInt(time.Now().Unix(), 10)
-		chal := fmt.Sprintf("%s,%s?ts=%s", method, path, now)
-		token, err = getAuthorizationToken(ctx, chal)
-		if err != nil {
-			return err
-		}
-
-		q := requestURL.Query()
-		q.Set("ts", now)
-		requestURL.RawQuery = q.Encode()
-	}
-
 	request, err := http.NewRequestWithContext(ctx, method, requestURL.String(), reqBody)
 	if err != nil {
 		return err
@@ -171,7 +136,7 @@ func (c *Client) do(ctx context.Context, method, path string, reqData, respData 
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("User-Agent", fmt.Sprintf("rose/%s (%s %s) Go/%s", version.Version, runtime.GOARCH, runtime.GOOS, runtime.Version()))
 
-	setAuthorizationHeader(request, token)
+	setAuthorizationHeader(request)
 
 	respObj, err := c.http.Do(request)
 	if err != nil {
@@ -224,21 +189,6 @@ func (c *Client) stream(ctx context.Context, method, path string, data any, fn f
 
 	requestURL := c.base.JoinPath(path)
 
-	var token string
-	if envconfig.UseAuth() || c.base.Hostname() == "ollama.com" {
-		var err error
-		now := strconv.FormatInt(time.Now().Unix(), 10)
-		chal := fmt.Sprintf("%s,%s?ts=%s", method, path, now)
-		token, err = getAuthorizationToken(ctx, chal)
-		if err != nil {
-			return err
-		}
-
-		q := requestURL.Query()
-		q.Set("ts", now)
-		requestURL.RawQuery = q.Encode()
-	}
-
 	request, err := http.NewRequestWithContext(ctx, method, requestURL.String(), buf)
 	if err != nil {
 		return err
@@ -248,7 +198,7 @@ func (c *Client) stream(ctx context.Context, method, path string, data any, fn f
 	request.Header.Set("Accept", "application/x-ndjson")
 	request.Header.Set("User-Agent", fmt.Sprintf("rose/%s (%s %s) Go/%s", version.Version, runtime.GOARCH, runtime.GOOS, runtime.Version()))
 
-	setAuthorizationHeader(request, token)
+	setAuthorizationHeader(request)
 
 	response, err := c.http.Do(request)
 	if err != nil {
@@ -264,8 +214,7 @@ func (c *Client) stream(ctx context.Context, method, path string, data any, fn f
 	for scanner.Scan() {
 		scanned = true
 		var errorResponse struct {
-			Error     string `json:"error,omitempty"`
-			SigninURL string `json:"signin_url,omitempty"`
+			Error string `json:"error,omitempty"`
 		}
 
 		bts := scanner.Bytes()
@@ -284,7 +233,6 @@ func (c *Client) stream(ctx context.Context, method, path string, data any, fn f
 			return AuthorizationError{
 				StatusCode: response.StatusCode,
 				Status:     response.Status,
-				SigninURL:  errorResponse.SigninURL,
 			}
 		} else if response.StatusCode >= http.StatusBadRequest {
 			return StatusError{
@@ -594,24 +542,6 @@ func (c *Client) WebSearchExperimental(ctx context.Context, req *WebSearchReques
 func (c *Client) WebFetchExperimental(ctx context.Context, req *WebFetchRequest) (*WebFetchResponse, error) {
 	var resp WebFetchResponse
 	if err := c.do(ctx, http.MethodPost, "/api/experimental/web_fetch", req, &resp); err != nil {
-		return nil, err
-	}
-	return &resp, nil
-}
-
-// Signout will signout a client for a local rose server.
-func (c *Client) Signout(ctx context.Context) error {
-	return c.do(ctx, http.MethodPost, "/api/signout", nil, nil)
-}
-
-// Disconnect will disconnect an rose instance from ollama.com.
-func (c *Client) Disconnect(ctx context.Context, encodedKey string) error {
-	return c.do(ctx, http.MethodDelete, fmt.Sprintf("/api/user/keys/%s", encodedKey), nil, nil)
-}
-
-func (c *Client) Whoami(ctx context.Context) (*UserResponse, error) {
-	var resp UserResponse
-	if err := c.do(ctx, http.MethodPost, "/api/me", nil, &resp); err != nil {
 		return nil, err
 	}
 	return &resp, nil

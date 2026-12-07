@@ -2026,7 +2026,7 @@ func doubleClick(ptr unsafe.Pointer) {
 
 //export handleConnectURL
 func handleConnectURL() {
-	handleConnectURLScheme()
+	openUI("/")
 }
 
 // checkAndHandleExistingInstance is not needed on non-Windows platforms

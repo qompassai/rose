@@ -43,7 +43,6 @@ func (e StatusError) Error() string {
 type AuthorizationError struct {
 	StatusCode int
 	Status     string
-	SigninURL  string `json:"signin_url"`
 }
 
 func (e AuthorizationError) Error() string {

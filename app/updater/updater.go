@@ -4,7 +4,6 @@ package updater
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -26,7 +25,6 @@ import (
 
 	"github.com/qompassai/rose/app/store"
 	"github.com/qompassai/rose/app/version"
-	"github.com/qompassai/rose/auth"
 )
 
 var (
@@ -73,30 +71,10 @@ func (u *Updater) checkForUpdate(ctx context.Context) (bool, UpdateResponse) {
 		}
 	}
 
-	var signature string
-
-	nonce, err := auth.NewNonce(rand.Reader, 16)
-	if err != nil {
-		// Don't sign if we haven't yet generated a key pair for the server
-		slog.Debug("unable to generate nonce for update check request", "error", err)
-	} else {
-		query.Add("nonce", nonce)
-		requestURL.RawQuery = query.Encode()
-
-		data := []byte(fmt.Sprintf("%s,%s", http.MethodGet, requestURL.RequestURI()))
-		signature, err = auth.Sign(ctx, data)
-		if err != nil {
-			slog.Debug("unable to generate signature for update check request", "error", err)
-		}
-	}
-
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL.String(), nil)
 	if err != nil {
 		slog.Warn(fmt.Sprintf("failed to check for update: %s", err))
 		return false, updateResp
-	}
-	if signature != "" {
-		req.Header.Set("Authorization", signature)
 	}
 	ua := fmt.Sprintf("rose/%s %s Go/%s %s", version.Version, runtime.GOARCH, runtime.Version(), UserAgentOS)
 	req.Header.Set("User-Agent", ua)

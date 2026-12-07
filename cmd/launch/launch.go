@@ -13,6 +13,7 @@ import (
 
 	"github.com/qompassai/rose/api"
 	"github.com/qompassai/rose/cmd/config"
+	internalcloud "github.com/qompassai/rose/internal/cloud"
 	modelpkg "github.com/qompassai/rose/types/model"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -24,7 +25,6 @@ type LauncherState struct {
 	RunModel       string
 	RunModelUsable bool
 	Integrations   map[string]LauncherIntegrationState
-	AccountState   *AccountState
 }
 
 // LauncherIntegrationState is the launch-owned status for one launcher integration.
@@ -44,11 +44,8 @@ type LauncherIntegrationState struct {
 
 // RunModelRequest controls how the root launcher resolves the chat model.
 type RunModelRequest struct {
-	ForcePicker          bool
-	Policy               *LaunchPolicy
-	AccountState         *AccountState
-	AccountStateProvider func() *AccountState
-	AccountStateUpdates  func(context.Context) <-chan *AccountState
+	ForcePicker bool
+	Policy      *LaunchPolicy
 }
 
 // LaunchConfirmMode controls confirmation behavior across launch flows.
@@ -123,16 +120,13 @@ func (p LaunchPolicy) missingModelPolicy() missingModelPolicy {
 
 // IntegrationLaunchRequest controls the canonical integration launcher flow.
 type IntegrationLaunchRequest struct {
-	Name                 string
-	ModelOverride        string
-	ForceConfigure       bool
-	ConfigureOnly        bool
-	Restore              bool
-	ExtraArgs            []string
-	Policy               *LaunchPolicy
-	AccountState         *AccountState
-	AccountStateProvider func() *AccountState
-	AccountStateUpdates  func(context.Context) <-chan *AccountState
+	Name           string
+	ModelOverride  string
+	ForceConfigure bool
+	ConfigureOnly  bool
+	Restore        bool
+	ExtraArgs      []string
+	Policy         *LaunchPolicy
 }
 
 var isInteractiveSession = func() bool {
@@ -416,9 +410,6 @@ type launcherClient struct {
 	inventory             *modelInventory
 	recommendationsLoaded bool
 	recommendationItems   []ModelItem
-	accountState          *AccountState
-	accountStateProvider  func() *AccountState
-	accountStateUpdates   func(context.Context) <-chan *AccountState
 	policy                LaunchPolicy
 }
 
@@ -465,9 +456,6 @@ func ResolveRunModel(ctx context.Context, req RunModelRequest) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	launchClient.accountState = req.AccountState
-	launchClient.accountStateProvider = req.AccountStateProvider
-	launchClient.accountStateUpdates = req.AccountStateUpdates
 	return launchClient.resolveRunModel(ctx, req)
 }
 
@@ -492,9 +480,6 @@ func LaunchIntegration(ctx context.Context, req IntegrationLaunchRequest) error 
 	if err != nil {
 		return err
 	}
-	launchClient.accountState = req.AccountState
-	launchClient.accountStateProvider = req.AccountStateProvider
-	launchClient.accountStateUpdates = req.AccountStateUpdates
 
 	if autodiscovery, ok := runner.(ManagedAutodiscoveryIntegration); ok {
 		if err := EnsureIntegrationInstalled(name, runner); err != nil {
@@ -905,7 +890,10 @@ func (c *launcherClient) ensureManagedAutodiscoveryUsable(ctx context.Context, a
 	if !managedAutodiscoveryUsesOllamaCloud(autodiscovery) {
 		return nil
 	}
-	return ensureCloudAuth(ctx, c.apiClient, label)
+	if disabled, known := cloudStatusDisabled(ctx, c.apiClient); known && disabled {
+		return errors.New(internalcloud.DisabledError("remote inference is unavailable"))
+	}
+	return nil
 }
 
 func managedAutodiscoveryUsesOllamaCloud(autodiscovery ManagedAutodiscoveryIntegration) bool {
@@ -1044,15 +1032,23 @@ func managedRequiresInteractiveOnboarding(managed any) bool {
 	return onboarding.RequiresInteractiveOnboarding()
 }
 
-func (c *launcherClient) selectSingleModelWithSelector(ctx context.Context, title, current string, selector SingleSelector) (string, error) {
-	return c.selectSingleModelWithSelectorReady(ctx, title, current, selector, true, "rose launch", "")
+// selectionItems maps inventory models to selector items. Cloud models
+// carry no availability badge: the account state that produced badges was
+// removed with the ollama.com realm surfaces.
+func selectionItems(items []ModelItem) []SelectionItem {
+	out := make([]SelectionItem, len(items))
+	for i, item := range items {
+		out[i] = SelectionItem{
+			Name:        item.Name,
+			Description: item.Description,
+			Recommended: item.Recommended,
+		}
+	}
+	return out
 }
 
-func (c *launcherClient) latestAccountState() *AccountState {
-	if c.accountStateProvider != nil {
-		return c.accountStateProvider()
-	}
-	return c.accountState
+func (c *launcherClient) selectSingleModelWithSelector(ctx context.Context, title, current string, selector SingleSelector) (string, error) {
+	return c.selectSingleModelWithSelectorReady(ctx, title, current, selector, true, "rose launch", "")
 }
 
 func (c *launcherClient) selectSingleModelWithSelectorReady(ctx context.Context, title, current string, selector SingleSelector, ensureReady bool, label, commandName string) (string, error) {
@@ -1066,12 +1062,8 @@ func (c *launcherClient) selectSingleModelWithSelectorReady(ctx context.Context,
 	}
 
 	for {
-		accountState := c.latestAccountState()
-		selectionItems := SelectionItemsWithAccountState(items, accountState)
+		selectionItems := selectionItems(items)
 		var updates <-chan []SelectionItem
-		if DefaultSingleSelectorWithUpdates != nil {
-			updates = c.selectionItemUpdates(ctx, items, accountState)
-		}
 		selected, err := runSingleSelector(title, selectionItems, current, updates, selector)
 		if err != nil {
 			return "", err
@@ -1081,10 +1073,6 @@ func (c *launcherClient) selectSingleModelWithSelectorReady(ctx context.Context,
 		}
 		if ensureReady {
 			if err := c.ensureModelsReadyFor(ctx, []string{selected}, label, commandName); err != nil {
-				if errors.Is(err, errUpgradeCancelled) {
-					current = selected
-					continue
-				}
 				if errors.Is(err, errDeprecatedLaunchModelDeclined) {
 					current = selected
 					continue
@@ -1108,22 +1096,14 @@ func (c *launcherClient) selectMultiModelsForIntegration(ctx context.Context, na
 	}
 
 	for {
-		accountState := c.latestAccountState()
-		selectionItems := SelectionItemsWithAccountState(items, accountState)
+		selectionItems := selectionItems(items)
 		var updates <-chan []SelectionItem
-		if DefaultMultiSelectorWithUpdates != nil {
-			updates = c.selectionItemUpdates(ctx, items, accountState)
-		}
 		selected, err := runMultiSelector(fmt.Sprintf("Select models for %s:", runner), selectionItems, orderedChecked, updates)
 		if err != nil {
 			return nil, err
 		}
 		accepted, skipped, err := c.selectReadyModelsForSave(ctx, selected, runner.String(), name)
 		if err != nil {
-			if errors.Is(err, errUpgradeCancelled) {
-				orderedChecked = append([]string(nil), selected...)
-				continue
-			}
 			if errors.Is(err, errDeprecatedLaunchModelDeclined) {
 				orderedChecked = append([]string(nil), selected...)
 				continue
@@ -1255,7 +1235,6 @@ func (c *launcherClient) ensureModelsReadyFor(ctx context.Context, models []stri
 	}
 	cloudRec, localRec := c.agentCapableRecommendations(ctx)
 
-	cloudModels := make(map[string]bool, len(models))
 	for _, model := range models {
 		if prompt := deprecatedLaunchModelPrompt(model, label, commandName, cloudRec, localRec); prompt != "" {
 			ok, err := ConfirmPromptWithOptions(prompt, ConfirmOptions{
@@ -1271,17 +1250,11 @@ func (c *launcherClient) ensureModelsReadyFor(ctx context.Context, models []stri
 			}
 		}
 		isCloudModel := isCloudModelName(model)
-		if isCloudModel {
-			cloudModels[model] = true
-			if err := c.ensureCloudModelAccess(ctx, model); err != nil {
-				return err
-			}
-		}
 		if err := showOrPullWithPolicy(ctx, c.apiClient, model, c.policy.missingModelPolicy(), isCloudModel); err != nil {
 			return err
 		}
 	}
-	return ensureAuth(ctx, c.apiClient, cloudModels, models)
+	return nil
 }
 
 func (c *launcherClient) agentCapableRecommendations(ctx context.Context) (cloud, local string) {
@@ -1330,9 +1303,6 @@ func (c *launcherClient) selectReadyModelsForSave(ctx context.Context, selected 
 
 	for _, model := range selected {
 		if err := c.ensureModelsReadyFor(ctx, []string{model}, label, commandName); err != nil {
-			if errors.Is(err, errUpgradeCancelled) {
-				return nil, nil, err
-			}
 			if errors.Is(err, errDeprecatedLaunchModelDeclined) {
 				return nil, nil, err
 			}
@@ -1352,13 +1322,7 @@ func (c *launcherClient) selectReadyModelsForSave(ctx context.Context, selected 
 }
 
 func skippedModelReason(model string, err error) string {
-	if errors.Is(err, errUpgradeCancelled) {
-		return "upgrade was cancelled"
-	}
 	if errors.Is(err, ErrCancelled) {
-		if isCloudModelName(model) {
-			return "sign in was cancelled"
-		}
 		return "download was cancelled"
 	}
 	return err.Error()

@@ -66,15 +66,6 @@ var DefaultMultiSelector MultiSelector
 // DefaultMultiSelectorWithUpdates is the default multi-select implementation with live updates.
 var DefaultMultiSelectorWithUpdates MultiSelectorWithUpdates
 
-// DefaultSignIn provides a TUI-based sign-in flow.
-// When set, ensureAuth uses it instead of plain text prompts.
-// Returns the signed-in username or an error.
-var DefaultSignIn func(modelName, signInURL string) (string, error)
-
-// DefaultUpgrade provides a TUI-based upgrade flow.
-// Returns the updated plan or an error.
-var DefaultUpgrade func(modelName, requiredPlan string) (string, error)
-
 type launchConfirmPolicy struct {
 	yes               bool
 	requireYesMessage bool
