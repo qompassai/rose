@@ -14,6 +14,7 @@ pub mod error;
 pub mod options;
 pub mod parse;
 pub mod prompt;
+pub mod sidecar;
 pub mod store;
 
 pub use decision::{DecisionEngine, QuestionIn};

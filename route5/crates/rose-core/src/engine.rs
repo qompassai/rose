@@ -31,7 +31,7 @@ use llama_cpp_2::sampling::LlamaSampler;
 use llama_cpp_2::token::LlamaToken;
 use std::collections::HashMap;
 use std::num::NonZeroU32;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -42,6 +42,10 @@ pub struct LoadedModel {
     pub model: LlamaModel,
     pub meta: HashMap<String, String>,
     pub arch: String,
+    /// The file the model was loaded from. The decision
+    /// engine resolves its cls sidecar against this path
+    /// (see `crate::sidecar`).
+    pub path: PathBuf,
 }
 
 impl LoadedModel {
@@ -63,7 +67,12 @@ impl LoadedModel {
             .get("general.architecture")
             .cloned()
             .unwrap_or_default();
-        Ok(LoadedModel { model, meta, arch })
+        Ok(LoadedModel {
+            model,
+            meta,
+            arch,
+            path: path.to_path_buf(),
+        })
     }
 
     pub fn meta_str(&self, key: &str) -> Option<&str> {
@@ -499,6 +508,107 @@ pub fn embed_tokens(ctx: &mut LlamaContext, tokens: &[LlamaToken]) -> Result<Vec
         out.push(e.to_vec());
     }
     Ok(out)
+}
+
+/// Full-width per-token hidden states, for the decision
+/// engine's sidecar projection (see `crate::sidecar`).
+///
+/// The context's embeddings accessor serves `n_embd_out`-wide
+/// flat slices of the model's hidden rows: the vendored
+/// llama.cpp copies the first `n_outputs * n_embd_out` floats
+/// of the (row-major, `n_embd`-wide) result_norm tensor into
+/// the embeddings buffer, in batch output order. When ONE
+/// sequence holds the prompt followed by `copies - 1` filler
+/// repeats of the prompt itself (`copies = n_embd /
+/// n_embd_out`), every token an output, that flat copy covers
+/// the prompt's own `tokens.len()` complete hidden rows —
+/// causally unaffected by the filler behind them — which this
+/// function returns.
+///
+/// Repeating across distinct sequences does not work: the
+/// batch allocator splits multi-sequence batches per sequence
+/// and each split restarts the flat copy, so rows past
+/// `tokens.len() / copies` never reach the buffer (measured
+/// 2026-12-07: rows repeated with period `tokens.len() /
+/// copies`). A decode the context cannot hold fails inside
+/// llama.cpp and surfaces here as an error, never as silent
+/// truncation.
+pub fn embed_tokens_wide(
+    ctx: &mut LlamaContext,
+    tokens: &[LlamaToken],
+    n_embd: usize,
+    n_embd_out: usize,
+    max_batch: usize,
+) -> Result<Vec<Vec<f32>>> {
+    if n_embd == 0 || n_embd_out == 0 || !n_embd.is_multiple_of(n_embd_out) {
+        return Err(CoreError::internal(format!(
+            "embedding widths n_embd={n_embd} n_embd_out={n_embd_out} \
+             are not a whole multiple"
+        )));
+    }
+    let copies = n_embd / n_embd_out;
+    if copies == 1 {
+        // The accessor's rows already are the full hidden rows.
+        return embed_tokens(ctx, tokens);
+    }
+    if tokens.len() * copies > max_batch {
+        return Err(CoreError::internal(format!(
+            "wide embedding read needs {} batch tokens ({} tokens x \
+             {copies} copies), over the {max_batch} limit",
+            tokens.len() * copies,
+            tokens.len()
+        )));
+    }
+    ctx.clear_kv_cache();
+    // One sequence: the prompt, then `copies - 1` filler repeats of
+    // the prompt itself. The prompt's rows are causally unaffected
+    // by the filler behind them. (Distinct sequences do not work:
+    // the batch allocator splits multi-sequence batches per
+    // sequence and each split restarts the flat embeddings copy,
+    // so rows past `tokens.len() / copies` never reach the buffer —
+    // measured 2026-12-07.)
+    let mut batch = LlamaBatch::new(tokens.len() * copies, 1);
+    for rep in 0..copies {
+        for (i, t) in tokens.iter().enumerate() {
+            batch
+                .add(*t, (rep * tokens.len() + i) as i32, &[0], true)
+                .map_err(|e| CoreError::internal(format!("batch add failed: {e}")))?;
+        }
+    }
+    ctx.decode(&mut batch)
+        .map_err(|e| CoreError::internal(format!("wide embed decode failed: {e}")))?;
+    let row0 = ctx
+        .embeddings_ith(0)
+        .map_err(|e| CoreError::internal(format!("embeddings read failed: {e}")))?;
+    if row0.len() != n_embd_out {
+        return Err(CoreError::internal(format!(
+            "embeddings row width {} != n_embd_out {n_embd_out}",
+            row0.len()
+        )));
+    }
+    // SAFETY: `embeddings_ith(0)` returns a slice of the
+    // context's embeddings buffer starting at offset 0 (the
+    // accessor resolves output row 0 to buffer offset 0). The
+    // single-sequence decode above ran as one ubatch and wrote
+    // `tokens.len() * copies` output rows of `n_embd_out`
+    // floats each, contiguously from that offset — a flat copy
+    // of the graph output tensor's first `tokens.len() * n_embd`
+    // floats, which are exactly the prompt's own complete
+    // hidden rows (the filler rows sit behind them in the
+    // tensor and are never read). The context outlives this
+    // call and is not decoded again before the floats are
+    // copied out below.
+    let flat: &[f32] = unsafe { std::slice::from_raw_parts(row0.as_ptr(), tokens.len() * n_embd) };
+    if flat.iter().any(|v| !v.is_finite()) {
+        return Err(CoreError::internal(
+            "wide embedding read produced a non-finite value",
+        ));
+    }
+    let mut rows = Vec::with_capacity(tokens.len());
+    for r in 0..tokens.len() {
+        rows.push(flat[r * n_embd..(r + 1) * n_embd].to_vec());
+    }
+    Ok(rows)
 }
 
 fn logprob_for(

@@ -14,6 +14,7 @@
 
 use crate::engine::LoadedModel;
 use crate::error::{Code, CoreError, Result};
+use crate::sidecar::ClsSidecar;
 use llama_cpp_2::context::params::LlamaContextParams;
 use llama_cpp_2::context::LlamaContext;
 use llama_cpp_2::llama_backend::LlamaBackend;
@@ -60,6 +61,9 @@ pub struct DecisionEngine {
     pub decision_type: String,
     marker: LlamaToken,
     template_src: String,
+    /// The classifier head, carried as a sidecar GGUF and
+    /// projected in rose-core (Owner ruling 2026-11-28).
+    sidecar: ClsSidecar,
 }
 
 impl DecisionEngine {
@@ -101,10 +105,35 @@ impl DecisionEngine {
         }
         let marker = marker_toks[0];
 
+        // The classifier head rides in the sidecar (Owner
+        // ruling 2026-11-28): the pinned llama.cpp has no
+        // qwen35 graph branch for it, so the projection is
+        // computed in rose-core over the full-width hidden
+        // state. A kev model without a loadable,
+        // shape-matching sidecar fails here, loudly — there
+        // is no fallback to the flat-slice read this cures.
+        let n_embd = loaded.model.n_embd();
+        let n_embd_out = loaded.model.n_embd_out();
+        if n_embd <= 0 || n_embd_out <= 0 || n_embd % n_embd_out != 0 {
+            return Err(CoreError::internal(format!(
+                "decision model embedding widths n_embd={n_embd} \
+                 n_embd_out={n_embd_out} are not a whole multiple"
+            )));
+        }
+        let sidecar =
+            ClsSidecar::load_for_model(&loaded.path, n_embd as usize, n_embd_out as usize)?;
+        // The context keeps headroom for a handful of
+        // sequences; the wide read itself runs the prompt as
+        // ONE sequence padded with filler repeats (see
+        // engine::embed_tokens_wide for why distinct
+        // sequences cannot carry it).
+        let n_seq_max = (n_embd / n_embd_out).max(1) as u32;
+
         let ctx_params = LlamaContextParams::default()
             .with_n_ctx(Some(NonZeroU32::new(8192).unwrap()))
             .with_n_batch(2048)
             .with_n_ubatch(2048)
+            .with_n_seq_max(n_seq_max)
             .with_embeddings(true);
         let loaded: &'static LoadedModel = Box::leak(Box::new(loaded));
         let ctx = loaded
@@ -118,6 +147,7 @@ impl DecisionEngine {
             decision_type,
             marker,
             template_src,
+            sidecar,
         })
     }
 
@@ -244,13 +274,34 @@ impl DecisionEngine {
         }
         let pointer = tokens.len() - 1;
 
-        let embeddings = crate::engine::embed_tokens(&mut self.ctx, &tokens)?;
-        let embd_q = &embeddings[pointer];
+        // The Kev score is defined over the 512-wide
+        // projected embedding space (cls_out @ h + cls_out_b),
+        // not over the context's flat output slices: read the
+        // full-width normed hidden rows and project the rows
+        // the scoring touches — the pointer, then one per
+        // marker, in marker order.
+        let hidden = crate::engine::embed_tokens_wide(
+            &mut self.ctx,
+            &tokens,
+            self.loaded.model.n_embd() as usize,
+            self.loaded.model.n_embd_out() as usize,
+            2048,
+        )?;
+        let row_width = hidden[pointer].len();
+        let mut flat = Vec::with_capacity((markers.len() + 1) * row_width);
+        flat.extend_from_slice(&hidden[pointer]);
+        for &m in &markers {
+            flat.extend_from_slice(&hidden[m]);
+        }
+        let embeddings = self
+            .sidecar
+            .project_rows(&flat, markers.len() + 1, row_width)?;
+        let embd_q = &embeddings[0];
         let n_embd_out = embd_q.len();
         let h = n_embd_out / 2;
         let mut scores = Vec::new();
-        for &m in &markers {
-            let embd = &embeddings[m];
+        for j in 0..markers.len() {
+            let embd = &embeddings[1 + j];
             let mut dot = 0.0f32;
             for i in 0..h {
                 dot += embd_q[i] * embd[h + i];
