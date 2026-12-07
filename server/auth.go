@@ -17,6 +17,7 @@ import (
 
 	"github.com/qompassai/rose/api"
 	"github.com/qompassai/rose/auth"
+	"github.com/qompassai/rose/envconfig"
 )
 
 type registryChallenge struct {
@@ -50,6 +51,24 @@ func (r registryChallenge) URL() (*url.URL, error) {
 	return redirectURL, nil
 }
 
+// signRegistryExchange signs the registry token-exchange payload with
+// the key selected by ROSE_REGISTRY_KEY: "registry" uses the dedicated
+// registry key (auth.SignRegistry, provisioned explicitly by
+// `rose registry-key`); "" and "identity" use the identity key, exactly
+// as before the separation. Any other value is a configuration error —
+// the exchange never silently falls back to a key the operator did not
+// select.
+func signRegistryExchange(ctx context.Context, data []byte) (string, error) {
+	switch value := envconfig.RegistryKey(); value {
+	case "", "identity":
+		return auth.Sign(ctx, data)
+	case "registry":
+		return auth.SignRegistry(ctx, data)
+	default:
+		return "", fmt.Errorf("invalid ROSE_REGISTRY_KEY value %q: must be \"identity\" or \"registry\"", value)
+	}
+}
+
 func getAuthorizationToken(ctx context.Context, challenge registryChallenge, originalHost string) (string, error) {
 	redirectURL, err := challenge.URL()
 	if err != nil {
@@ -65,7 +84,7 @@ func getAuthorizationToken(ctx context.Context, challenge registryChallenge, ori
 	data := []byte(fmt.Sprintf("%s,%s,%s", http.MethodGet, redirectURL.String(), base64.StdEncoding.EncodeToString([]byte(hex.EncodeToString(sha256sum[:])))))
 
 	headers := make(http.Header)
-	signature, err := auth.Sign(ctx, data)
+	signature, err := signRegistryExchange(ctx, data)
 	if err != nil {
 		return "", err
 	}

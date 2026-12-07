@@ -2742,6 +2742,13 @@ func NewCLI() *cobra.Command {
 	}
 	gpuDiscoverCmd.Flags().StringArrayVar(&gpuDiscoverLibDirs, "lib-dir", nil, "Rose runtime library directory")
 
+	registryKeyCmd := &cobra.Command{
+		Use:   "registry-key",
+		Short: "Provision the dedicated registry key (~/.rose/registry_ed25519)",
+		Args:  cobra.ExactArgs(0),
+		RunE:  RegistryKeyHandler,
+	}
+
 	envVars := envconfig.AsMap()
 
 	envs := []envconfig.EnvVar{envVars["ROSE_HOST"]}
@@ -2774,6 +2781,7 @@ func NewCLI() *cobra.Command {
 				envVars["ROSE_MODELS"],
 				envVars["ROSE_NUM_PARALLEL"],
 				envVars["ROSE_NO_CLOUD"],
+				envVars["ROSE_REGISTRY_KEY"],
 				envVars["ROSE_NOPRUNE"],
 				envVars["ROSE_ORIGINS"],
 				envVars["ROSE_SCHED_SPREAD"],
@@ -2810,6 +2818,7 @@ func NewCLI() *cobra.Command {
 		newCertCmd(),
 		runnerCmd,
 		gpuDiscoverCmd,
+		registryKeyCmd,
 		launch.LaunchCmd(checkServerHeartbeat, runInteractiveTUI),
 	)
 

@@ -67,7 +67,14 @@ func checkSigningInput(ctx context.Context, data []byte) error {
 // GetPublicKey returns the authorized-key encoding of ~/.rose/id_ed25519.
 // Non-Ed25519 keys and unsafe or malformed private-key files are rejected.
 func GetPublicKey() (string, error) {
-	signer, err := loadSSHSigner()
+	return publicKeyFor(defaultPrivateKey)
+}
+
+// publicKeyFor returns the authorized-key encoding of the named key in
+// ~/.rose. Non-Ed25519 keys and unsafe or malformed private-key files
+// are rejected.
+func publicKeyFor(name string) (string, error) {
+	signer, err := loadSSHSignerNamed(name)
 	if err != nil {
 		return "", err
 	}
@@ -75,12 +82,16 @@ func GetPublicKey() (string, error) {
 }
 
 func loadSSHSigner() (ssh.Signer, error) {
+	return loadSSHSignerNamed(defaultPrivateKey)
+}
+
+func loadSSHSignerNamed(name string) (ssh.Signer, error) {
 	root, err := openRoseRoot()
 	if err != nil {
 		return nil, err
 	}
 	defer root.Close()
-	encoded, err := readPrivateFile(root, defaultPrivateKey, maxSSHPrivateKeyBytes)
+	encoded, err := readPrivateFile(root, name, maxSSHPrivateKeyBytes)
 	if err != nil {
 		return nil, fmt.Errorf("read SSH private key: %w", err)
 	}
@@ -108,10 +119,14 @@ func encodeSSHSignature(signer ssh.Signer, data []byte) (string, error) {
 }
 
 func signSSH(ctx context.Context, data []byte) (string, error) {
+	return signSSHNamed(ctx, data, defaultPrivateKey)
+}
+
+func signSSHNamed(ctx context.Context, data []byte, name string) (string, error) {
 	if err := checkSigningInput(ctx, data); err != nil {
 		return "", err
 	}
-	signer, err := loadSSHSigner()
+	signer, err := loadSSHSignerNamed(name)
 	if err != nil {
 		return "", err
 	}
