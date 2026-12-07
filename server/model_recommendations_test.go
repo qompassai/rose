@@ -139,12 +139,12 @@ func TestModelRecommendationsCacheRefreshAppliesServerSideChanges(t *testing.T) 
 func TestModelRecommendationsCacheSigningFailurePreservesCurrentData(t *testing.T) {
 	setupModelRecommendationsTestEnv(t, "")
 
-	previousSigner := cloudProxySignRequest
-	cloudProxySignRequest = func(context.Context, *http.Request) error {
+	previousSigner := recommendationsSignRequest
+	recommendationsSignRequest = func(context.Context, *http.Request) error {
 		return errors.New("signing unavailable")
 	}
 	t.Cleanup(func() {
-		cloudProxySignRequest = previousSigner
+		recommendationsSignRequest = previousSigner
 	})
 
 	called := false

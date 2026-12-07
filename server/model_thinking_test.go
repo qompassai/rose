@@ -30,26 +30,13 @@ func TestThinkingInputErrors(t *testing.T) {
 		t.Fatal(w.Body.String())
 	}
 
-	showCalls := 0
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/show" {
-			t.Errorf("invalid thinking request reached %s", r.URL.Path)
-			w.WriteHeader(http.StatusInternalServerError)
-			return
-		}
-		showCalls++
-		json.NewEncoder(w).Encode(api.ShowResponse{Thinking: &model.Thinking{Values: []any{false, "high", "max"}, Default: "high"}})
-	}))
-	defer upstream.Close()
-	withCloudProxyBaseURL(t, upstream.URL)
-
 	for _, tc := range []struct {
 		name, values string
 	}{
 		{"thinking-qwen", `[false,"low","medium","xhigh"]`},
 		{"thinking-qwen:local", `[false,"low","medium","xhigh"]`},
 		{" THINKING-QWEN ", `[false,"low","medium","xhigh"]`},
-		{"thinking-cloud:cloud", `[false,"high","max"]`},
+		{"thinking-cloud:cloud", ""},
 		{"thinking-harmony", `["low","medium","high"]`},
 		{"thinking-base", ""},
 		{"missing", ""},
@@ -85,9 +72,6 @@ func TestThinkingInputErrors(t *testing.T) {
 				}
 			}
 		}
-	}
-	if showCalls != 1 {
-		t.Fatalf("cloud show calls = %d, want one cold fetch then cached reads", showCalls)
 	}
 }
 

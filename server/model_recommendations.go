@@ -9,13 +9,16 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/qompassai/rose/api"
+	"github.com/qompassai/rose/auth"
 	"github.com/qompassai/rose/envconfig"
 	"github.com/qompassai/rose/format"
 )
@@ -199,7 +202,7 @@ func (c *modelRecommendationsCache) refresh(ctx context.Context) error {
 		return err
 	}
 	req.Header.Set("Accept", "application/json")
-	if err := cloudProxySignRequest(reqCtx, req); err != nil {
+	if err := recommendationsSignRequest(reqCtx, req); err != nil {
 		return fmt.Errorf("sign model recommendations request: %w", err)
 	}
 
@@ -405,4 +408,45 @@ var defaultModelRecommendations = []api.ModelRecommendation{
 		Description: "Reasoning, coding, and visual understanding locally",
 		VRAMBytes:   14 * format.GigaByte,
 	},
+}
+
+// recommendationsSigningHost is the only host recommendationsSignRequest
+// signs for: the recommendations list is published by ollama.com.
+const recommendationsSigningHost = "ollama.com"
+
+// recommendationsSignRequest signs a model-recommendations request with the
+// server identity key when the request targets ollama.com. The
+// recommendations fetch is a public list read and carries no prompt content;
+// it is the last remaining user of request signing for ollama.com after the
+// cloud inference proxy was removed.
+var recommendationsSignRequest = signRecommendationsRequest
+
+func signRecommendationsRequest(ctx context.Context, req *http.Request) error {
+	if !strings.EqualFold(req.URL.Hostname(), recommendationsSigningHost) {
+		return nil
+	}
+
+	ts := strconv.FormatInt(time.Now().Unix(), 10)
+	challenge := buildRecommendationsSignatureChallenge(req, ts)
+	signature, err := auth.Sign(ctx, []byte(challenge))
+	if err != nil {
+		return err
+	}
+
+	req.Header.Set("Authorization", signature)
+	return nil
+}
+
+func buildRecommendationsSignatureChallenge(req *http.Request, ts string) string {
+	query, err := url.ParseQuery(req.URL.RawQuery)
+	if err != nil {
+		// Preserve malformed queries for the server to reject. Its verifier
+		// uses the first timestamp, so prepend ours ahead of any client value.
+		req.URL.RawQuery = "ts=" + ts + "&" + req.URL.RawQuery
+	} else {
+		query.Set("ts", ts)
+		req.URL.RawQuery = query.Encode()
+	}
+
+	return fmt.Sprintf("%s,%s", req.Method, req.URL.RequestURI())
 }

@@ -168,7 +168,6 @@ func isCompactionContextLimit(response *responsesInferenceRecorder) bool {
 func (s *Server) runResponsesCompactionInference(c *gin.Context, body []byte) *responsesInferenceRecorder {
 	router := gin.New()
 	router.POST("/v1/responses",
-		cloudPassthroughMiddleware(cloudErrRemoteInferenceUnavailable),
 		middleware.ResponsesMiddleware(),
 		s.ChatHandler,
 	)
@@ -245,4 +244,21 @@ func writeResponsesCompactionError(c *gin.Context, status int, code, message str
 	response := openai.NewError(status, message)
 	response.Error.Code = &code
 	c.AbortWithStatusJSON(status, response)
+}
+
+// maxDecompressedBodySize limits the size of a decompressed request body.
+const maxDecompressedBodySize = 20 << 20
+
+func readRequestBody(r *http.Request) ([]byte, error) {
+	if r.Body == nil {
+		return nil, nil
+	}
+
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return nil, err
+	}
+
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	return body, nil
 }

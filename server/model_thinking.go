@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/qompassai/rose/internal/cloud"
 	"github.com/qompassai/rose/model/renderers"
 	"github.com/qompassai/rose/types/model"
 )
@@ -17,25 +16,7 @@ func (s *Server) thinkingInputError(ctx context.Context, name string, inputErr e
 		return inputErr
 	}
 	var thinking *model.Thinking
-	if ref.Source == modelSourceCloud {
-		if disabled, _ := cloud.Status(); disabled {
-			return inputErr
-		}
-		cache := newModelShowCache()
-		if s.modelCaches != nil && s.modelCaches.show != nil {
-			cache = s.modelCaches.show
-		}
-		key := modelShowCloudKeyForModel(ref.Base, false)
-		info, ok := cache.getCloud(key)
-		if !ok {
-			info, err = cache.fetchCloudShow(ctx, ref.Base, false)
-			if err != nil {
-				return inputErr
-			}
-			cache.setCloud(key, info)
-		}
-		thinking = info.Thinking
-	} else if name, err := getExistingName(ref.Name); err == nil {
+	if name, err := getExistingName(ref.Name); err == nil {
 		if m, err := GetModel(name.String()); err == nil {
 			thinking = m.Thinking()
 		}

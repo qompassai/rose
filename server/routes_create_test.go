@@ -1782,11 +1782,15 @@ func TestCreateRemoteModelRejectsDraftFiles(t *testing.T) {
 	}
 }
 
-func TestCreateFromCloudSourceSuffix(t *testing.T) {
+func TestCreateFromCloudSourceSuffixHasNoDefaultHost(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	var s Server
 
+	// Since the cloud proxy removal, a :cloud source suffix no longer
+	// defaults the created model to the ollama.com host: creating from a
+	// cloud source without an explicit remote host must not silently bind
+	// the model to a cloud upstream.
 	w := createRequest(t, s.CreateHandler, api.CreateRequest{
 		Model: "test-cloud-from-suffix",
 		From:  "gpt-oss:20b:cloud",
@@ -1796,26 +1800,13 @@ func TestCreateFromCloudSourceSuffix(t *testing.T) {
 		Stream: &stream,
 	})
 
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected status code 200, got %d", w.Code)
+	if w.Code == http.StatusOK {
+		t.Fatalf("create from a cloud source without an explicit host succeeded; the ollama.com default must be gone")
 	}
 
 	w = createRequest(t, s.ShowHandler, api.ShowRequest{Model: "test-cloud-from-suffix"})
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected status code 200, got %d", w.Code)
-	}
-
-	var resp api.ShowResponse
-	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
-		t.Fatal(err)
-	}
-
-	if resp.RemoteHost != "https://ollama.com:443" {
-		t.Fatalf("expected remote host https://ollama.com:443, got %q", resp.RemoteHost)
-	}
-
-	if resp.RemoteModel != "gpt-oss:20b" {
-		t.Fatalf("expected remote model gpt-oss:20b, got %q", resp.RemoteModel)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("expected show status code 404 for the uncreated model, got %d", w.Code)
 	}
 }
 

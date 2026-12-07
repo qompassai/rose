@@ -21,7 +21,4 @@ func (c *modelCaches) Start(ctx context.Context) {
 	if c.recommendations != nil {
 		c.recommendations.Start(ctx)
 	}
-	if c.show != nil {
-		c.show.Start(ctx)
-	}
 }

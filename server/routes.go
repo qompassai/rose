@@ -62,10 +62,6 @@ const signinURLStr = "https://ollama.com/connect?name=%s&key=%s"
 const (
 	cloudErrRemoteInferenceUnavailable    = "remote model is unavailable"
 	cloudErrRemoteModelDetailsUnavailable = "remote model details are unavailable"
-	cloudErrWebSearchUnavailable          = "web search is unavailable"
-	cloudErrWebFetchUnavailable           = "web fetch is unavailable"
-	cloudErrBalanceUnavailable            = "balance is unavailable"
-	cloudErrUsageUnavailable              = "usage is unavailable"
 	copilotChatUserAgentPrefix            = "GitHubCopilotChat/"
 )
 
@@ -343,15 +339,6 @@ func (s *Server) GenerateHandler(c *gin.Context) {
 		return
 	}
 
-	if modelRef.Source == modelSourceCloud {
-		// TODO(drifkin): evaluate an `/api/*` passthrough for cloud where the
-		// original body (modulo model name normalization) is sent to cloud.
-		req.Model = modelRef.Base
-		req.Runner = ""
-		proxyCloudJSONRequest(c, req, cloudErrRemoteInferenceUnavailable)
-		return
-	}
-
 	if runner, err := normalizeRunner(req.Runner); err != nil {
 		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
@@ -480,7 +467,7 @@ func (s *Server) GenerateHandler(c *gin.Context) {
 			}
 			var apiError api.StatusError
 			if errors.As(err, &apiError) {
-				c.JSON(apiError.StatusCode, apiError)
+				c.JSON(apiError.StatusCode, gin.H{"error": apiError.ErrorMessage})
 				return
 			}
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -1083,13 +1070,6 @@ func (s *Server) EmbedHandler(c *gin.Context) {
 		return
 	}
 
-	if modelRef.Source == modelSourceCloud {
-		req.Model = modelRef.Base
-		req.Runner = ""
-		proxyCloudJSONRequest(c, req, cloudErrRemoteInferenceUnavailable)
-		return
-	}
-
 	if runner, err := normalizeRunner(req.Runner); err != nil {
 		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
@@ -1449,13 +1429,6 @@ func (s *Server) EmbeddingsHandler(c *gin.Context) {
 		return
 	}
 
-	if modelRef.Source == modelSourceCloud {
-		req.Model = modelRef.Base
-		req.Runner = ""
-		proxyCloudJSONRequest(c, req, cloudErrRemoteInferenceUnavailable)
-		return
-	}
-
 	if runner, err := normalizeRunner(req.Runner); err != nil {
 		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
@@ -1749,29 +1722,6 @@ func (s *Server) ShowHandler(c *gin.Context) {
 	modelRef, err := parseAndValidateModelRef(req.Model)
 	if err != nil {
 		writeModelRefParseError(c, err, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	if modelRef.Source == modelSourceCloud {
-		req.Model = modelRef.Base
-		req.Runner = ""
-		req.AllManifests = false
-		if modelShowCacheable(req) && s.modelCaches != nil && s.modelCaches.show != nil {
-			if disabled, _ := internalcloud.Status(); disabled {
-				c.JSON(http.StatusForbidden, gin.H{"error": internalcloud.DisabledError(cloudErrRemoteModelDetailsUnavailable)})
-				return
-			}
-
-			ctx := context.Background()
-			if c.Request != nil {
-				ctx = c.Request.Context()
-			}
-			if resp, ok := s.modelCaches.show.GetCloudSWR(ctx, req); ok {
-				c.JSON(http.StatusOK, resp)
-				return
-			}
-		}
-		proxyCloudJSONRequest(c, req, cloudErrRemoteModelDetailsUnavailable)
 		return
 	}
 
@@ -2373,8 +2323,6 @@ func (s *Server) GenerateRoutes() (http.Handler, error) {
 	r.DELETE("/api/delete", s.DeleteHandler)
 
 	r.POST("/api/me", s.WhoamiHandler)
-	r.GET("/api/balance", s.BalanceHandler)
-	r.GET("/api/usage", s.UsageHandler)
 
 	r.POST("/api/signout", s.SignoutHandler)
 	// deprecated
@@ -2385,8 +2333,6 @@ func (s *Server) GenerateRoutes() (http.Handler, error) {
 	r.POST("/api/blobs/:digest", s.CreateBlobHandler)
 	r.HEAD("/api/blobs/:digest", s.HeadBlobHandler)
 	r.POST("/api/copy", s.CopyHandler)
-	r.POST("/api/experimental/web_search", s.WebSearchExperimentalHandler)
-	r.POST("/api/experimental/web_fetch", s.WebFetchExperimentalHandler)
 	r.GET("/api/experimental/model-recommendations", s.ModelRecommendationsExperimentalHandler)
 
 	// Inference
@@ -2399,19 +2345,19 @@ func (s *Server) GenerateRoutes() (http.Handler, error) {
 
 	// Inference (OpenAI compatibility)
 	// TODO(cloud-stage-a): apply Modelfile overlay deltas for local models with cloud
-	// parents on v1 request families while preserving this explicit :cloud passthrough.
-	r.POST("/v1/chat/completions", s.withInferenceRequestLogging("/v1/chat/completions", cloudPassthroughMiddleware(cloudErrRemoteInferenceUnavailable), middleware.ChatMiddleware(lookupThinking), s.ChatHandler)...)
-	r.POST("/v1/completions", s.withInferenceRequestLogging("/v1/completions", cloudPassthroughMiddleware(cloudErrRemoteInferenceUnavailable), middleware.CompletionsMiddleware(), s.GenerateHandler)...)
-	r.POST("/v1/embeddings", cloudPassthroughMiddleware(cloudErrRemoteInferenceUnavailable), middleware.EmbeddingsMiddleware(), s.EmbedHandler)
+	// parents on v1 request families.
+	r.POST("/v1/chat/completions", s.withInferenceRequestLogging("/v1/chat/completions", middleware.ChatMiddleware(lookupThinking), s.ChatHandler)...)
+	r.POST("/v1/completions", s.withInferenceRequestLogging("/v1/completions", middleware.CompletionsMiddleware(), s.GenerateHandler)...)
+	r.POST("/v1/embeddings", middleware.EmbeddingsMiddleware(), s.EmbedHandler)
 	r.GET("/v1/models", middleware.ListMiddleware(), s.ListHandler)
-	r.GET("/v1/models/:model", cloudModelPathPassthroughMiddleware(cloudErrRemoteModelDetailsUnavailable), middleware.RetrieveMiddleware(), s.ShowHandler)
-	r.POST("/v1/responses", s.withInferenceRequestLogging("/v1/responses", s.responsesCompactionMiddleware(), cloudPassthroughMiddleware(cloudErrRemoteInferenceUnavailable), middleware.ResponsesMiddleware(lookupThinking), s.ChatHandler)...)
+	r.GET("/v1/models/:model", middleware.RetrieveMiddleware(), s.ShowHandler)
+	r.POST("/v1/responses", s.withInferenceRequestLogging("/v1/responses", s.responsesCompactionMiddleware(), middleware.ResponsesMiddleware(lookupThinking), s.ChatHandler)...)
 	r.POST("/v1/responses/compact", s.ResponsesCompactHandler)
 	// OpenAI-compatible audio endpoint
 	r.POST("/v1/audio/transcriptions", middleware.TranscriptionMiddleware(), s.ChatHandler)
 
 	// Inference (Anthropic compatibility)
-	r.POST("/v1/messages", s.withInferenceRequestLogging("/v1/messages", cloudPassthroughMiddleware(cloudErrRemoteInferenceUnavailable), middleware.AnthropicMessagesMiddleware(lookupThinking), s.ChatHandler)...)
+	r.POST("/v1/messages", s.withInferenceRequestLogging("/v1/messages", middleware.AnthropicMessagesMiddleware(lookupThinking), s.ChatHandler)...)
 
 	return r, nil
 }
@@ -2726,48 +2672,6 @@ func (s *Server) StatusHandler(c *gin.Context) {
 			Source:   source,
 		},
 	})
-}
-
-func (s *Server) BalanceHandler(c *gin.Context) {
-	c.Header("Cache-Control", "private, no-store")
-	// Use the account signed into this server, regardless of caller credentials.
-	c.Request.Header.Del("Authorization")
-	proxyCloudRequest(c, nil, cloudErrBalanceUnavailable)
-}
-
-func (s *Server) UsageHandler(c *gin.Context) {
-	c.Header("Cache-Control", "private, no-store")
-	// Use the account signed into this server, regardless of caller credentials.
-	c.Request.Header.Del("Authorization")
-	proxyCloudRequest(c, nil, cloudErrUsageUnavailable)
-}
-
-func (s *Server) WebSearchExperimentalHandler(c *gin.Context) {
-	s.webExperimentalProxyHandler(c, "/api/web_search", cloudErrWebSearchUnavailable)
-}
-
-func (s *Server) WebFetchExperimentalHandler(c *gin.Context) {
-	s.webExperimentalProxyHandler(c, "/api/web_fetch", cloudErrWebFetchUnavailable)
-}
-
-func (s *Server) webExperimentalProxyHandler(c *gin.Context, proxyPath, disabledOperation string) {
-	// This endpoint is authenticated by the server's cloud signature. A client
-	// may have supplied an unrelated provider credential (for example, Codex's
-	// Responses API key); it must not be sent to the web-search service.
-	c.Request.Header.Del("Authorization")
-
-	body, err := readRequestBody(c.Request)
-	if err != nil {
-		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
-	}
-
-	if len(bytes.TrimSpace(body)) == 0 {
-		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "missing request body"})
-		return
-	}
-
-	proxyCloudRequestWithPath(c, body, proxyPath, disabledOperation)
 }
 
 func (s *Server) WhoamiHandler(c *gin.Context) {
@@ -3093,17 +2997,6 @@ func (s *Server) ChatHandler(c *gin.Context) {
 		return
 	}
 
-	if modelRef.Source == modelSourceCloud {
-		req.Model = modelRef.Base
-		req.Runner = ""
-		if c.GetBool(cloudWebSearchOrchestrationKey) {
-			proxyCloudJSONRequestWithPath(c, req, "/api/chat", cloudErrRemoteInferenceUnavailable)
-			return
-		}
-		proxyCloudJSONRequest(c, req, cloudErrRemoteInferenceUnavailable)
-		return
-	}
-
 	if runner, err := normalizeRunner(req.Runner); err != nil {
 		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
@@ -3241,7 +3134,7 @@ func (s *Server) ChatHandler(c *gin.Context) {
 			}
 			var apiError api.StatusError
 			if errors.As(err, &apiError) {
-				c.JSON(apiError.StatusCode, apiError)
+				c.JSON(apiError.StatusCode, gin.H{"error": apiError.ErrorMessage})
 				return
 			}
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
