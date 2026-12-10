@@ -598,6 +598,11 @@ func (s *Scheduler) load(req *LlmRequest, systemInfo ml.SystemInfo, gpus []ml.De
 			req.errCh <- err
 			s.loadedMu.Unlock()
 			return false
+		} else if err := req.model.pleEngineError(); err != nil {
+			slog.Info("failed to load model", "model", req.model.ShortName, "error", err)
+			req.errCh <- err
+			s.loadedMu.Unlock()
+			return false
 		} else {
 			modelName := req.model.ShortName
 			llama, err = mlxrunner.NewClient(modelName, req.opts.NumCtx)
@@ -1451,6 +1456,7 @@ func (runner *runnerRef) needsReload(ctx context.Context, req *LlmRequest) bool 
 	defer cancel()
 	if !reflect.DeepEqual(runner.model.AdapterPaths, req.model.AdapterPaths) || // have the adapters changed?
 		!reflect.DeepEqual(runner.model.ProjectorPaths, req.model.ProjectorPaths) || // have the projectors changed?
+		runner.model.PLEPath != req.model.PLEPath || // has the PLE table changed?
 		(!runner.model.IsMLX() && !reflect.DeepEqual(optsExisting, optsNew)) || // have the runner options changed?
 		runner.llama.Ping(ctx) != nil {
 		return true

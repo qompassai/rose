@@ -87,6 +87,19 @@ type LlamaServerConfig struct {
 	ManifestDigest       string
 	DraftModelPath       string
 	DraftModelShardPaths []string
+	// PLETablePath, when set, makes this a split-table profile: the
+	// runner launches llama-server with --ple PLETablePath and the
+	// per-layer embedding tensor pinned to host RAM. Before the process
+	// starts, both artefacts are verified against their manifest pins
+	// (PLETableDigest for the table, ModelLayerDigest for the main
+	// model file); a missing or mismatched artefact is a named startup
+	// refusal, never a silent fallback to serving without the table.
+	PLETablePath string
+	// PLETableDigest is the manifest digest pin for the PLE table.
+	PLETableDigest string
+	// ModelLayerDigest is the manifest digest pin for the main model
+	// file. It is enforced only for split-table profiles.
+	ModelLayerDigest string
 }
 
 // IsLlamaCPP reports whether the server is backed by the llama.cpp

@@ -64,13 +64,22 @@ type registryOptions struct {
 }
 
 type Model struct {
-	Name               string `json:"name"`
-	Config             model.ConfigV2
-	ShortName          string
-	ModelPath          string
-	ModelShardPaths    []string
-	DraftPath          string
-	DraftShardPaths    []string
+	Name            string `json:"name"`
+	Config          model.ConfigV2
+	ShortName       string
+	ModelPath       string
+	ModelShardPaths []string
+	DraftPath       string
+	DraftShardPaths []string
+	// PLEPath is the blob path of the model's per-layer embedding (PLE)
+	// table: the second artefact of a split-table model. PLEDigest is
+	// the table's manifest layer digest (its content pin) and
+	// ModelLayerDigest is the same pin for the main model layer; the
+	// llama.cpp runner verifies both artefacts against these pins
+	// before it starts.
+	PLEPath            string
+	PLEDigest          string
+	ModelLayerDigest   string
 	ParentModel        string
 	HasChatTemplate    bool
 	HasGoTemplate      bool
@@ -113,6 +122,18 @@ func (m *Model) IsMLX() bool {
 func (m *Model) adapterEngineError() error {
 	if m.IsMLX() && len(m.AdapterPaths) > 0 {
 		return fmt.Errorf("model %s has LoRA adapters, which are only supported by the llama.cpp (GGUF) engine; safetensors (MLX) models cannot run adapters", m.ShortName)
+	}
+	return nil
+}
+
+// pleEngineError reports models that carry a PLE table layer but would
+// be served by an engine that cannot load it. A split-table model's
+// table is applied by llama-server at load time; the MLX engine has no
+// --ple path, so loading must fail explicitly instead of silently
+// serving the main model without its table.
+func (m *Model) pleEngineError() error {
+	if m.IsMLX() && m.PLEPath != "" {
+		return fmt.Errorf("model %s has a per-layer embedding (PLE) table, which is only supported by the llama.cpp (GGUF) engine; safetensors (MLX) models cannot serve split-table models", m.ShortName)
 	}
 	return nil
 }
@@ -800,6 +821,7 @@ func GetModelForRunner(name, runner string) (*Model, error) {
 				break
 			}
 			m.ModelPath = filename
+			m.ModelLayerDigest = layer.Digest
 			m.ParentModel = layer.From
 			if m.isGGUF() {
 				md, err := readGGUFMetadata(layer.Digest)
@@ -819,6 +841,12 @@ func GetModelForRunner(name, runner string) (*Model, error) {
 			} else {
 				m.DraftShardPaths = append(m.DraftShardPaths, filename)
 			}
+		case manifest.MediaTypeImagePLE:
+			if m.PLEPath != "" {
+				return nil, fmt.Errorf("model %s has multiple PLE table layers; a split-table model names exactly one", name)
+			}
+			m.PLEPath = filename
+			m.PLEDigest = layer.Digest
 		case "application/vnd.ollama.image.embed":
 			// Deprecated in versions  > 0.1.2
 			// TODO: remove this warning in a future version

@@ -2777,6 +2777,9 @@ func llamaServerConfigForModel(m *Model) llm.LlamaServerConfig {
 		ManifestDigest:       m.Digest,
 		DraftModelPath:       m.DraftPath,
 		DraftModelShardPaths: slices.Clone(m.DraftShardPaths),
+		PLETablePath:         m.PLEPath,
+		PLETableDigest:       m.PLEDigest,
+		ModelLayerDigest:     m.ModelLayerDigest,
 	}
 }
 

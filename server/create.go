@@ -48,6 +48,7 @@ var (
 	errNeitherFromOrFiles     = errors.New("neither 'from' or 'files' was specified")
 	errFilePath               = errors.New("file path must be relative")
 	errRemoteDraftUnsupported = errors.New("DRAFT cannot be used with remote models")
+	errRemotePLEUnsupported   = errors.New("PLE table cannot be used with remote models")
 	errSafetensorsFrom        = errors.New("safetensors imports do not support FROM model overlays")
 	errInvalidSplitGGUF       = errors.New("invalid split GGUF")
 	errMixedModelTypes        = errors.New("mixed model file types")
@@ -59,6 +60,9 @@ const (
 	maxSafetensorsMetadataSize = 64 << 20
 	maxCreateFiles             = 1024
 	maxCreateAdapters          = 32
+	// maxCreatePLEFiles bounds a split-table profile to exactly one
+	// PLE table artefact: the pair is main model + one table.
+	maxCreatePLEFiles = 1
 )
 
 type manifestListRequestError struct {
@@ -106,6 +110,14 @@ func (s *Server) CreateHandler(c *gin.Context) {
 	}
 	if err := validateCreateFiles(r.DraftFiles); err != nil {
 		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if err := validateCreateFiles(r.PLEFiles); err != nil {
+		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if len(r.PLEFiles) > maxCreatePLEFiles {
+		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("too many PLE table files: %d exceeds maximum %d", len(r.PLEFiles), maxCreatePLEFiles)})
 		return
 	}
 	if err := validateCreateFiles(r.Adapters); err != nil {
@@ -222,6 +234,7 @@ func (s *Server) CreateHandler(c *gin.Context) {
 		}
 
 		var baseLayers []*modelLayer
+		var pleLayers []*modelLayer
 		var err error
 		var remote bool
 
@@ -275,7 +288,19 @@ func (s *Server) CreateHandler(c *gin.Context) {
 				}
 			}
 		} else if r.Files != nil {
-			baseLayers, err = convertModelFromFiles(reqCtx, r.Files, fn)
+			var pleTable *modelLayer
+			if len(r.PLEFiles) > 0 {
+				pleLayers, err = convertPLEModelFromFiles(reqCtx, r.PLEFiles, fn)
+				if err != nil {
+					send(gin.H{"error": err.Error(), "status": http.StatusBadRequest})
+					return
+				}
+				if len(pleLayers) > 0 {
+					pleTable = pleLayers[0]
+				}
+			}
+
+			baseLayers, err = convertModelFromFilesWithPLE(reqCtx, r.Files, pleTable, fn)
 			if err != nil {
 				for _, badReq := range []error{errNoFilesProvided, errOnlyGGUFSupported, errUnknownType, errInvalidSplitGGUF, errMixedModelTypes, errAdapterAsModel} {
 					if errors.Is(err, badReq) {
@@ -293,6 +318,11 @@ func (s *Server) CreateHandler(c *gin.Context) {
 
 		if remote && len(r.DraftFiles) > 0 {
 			send(gin.H{"error": errRemoteDraftUnsupported.Error(), "status": http.StatusBadRequest})
+			return
+		}
+
+		if remote && len(r.PLEFiles) > 0 {
+			send(gin.H{"error": errRemotePLEUnsupported.Error(), "status": http.StatusBadRequest})
 			return
 		}
 
@@ -318,6 +348,24 @@ func (s *Server) CreateHandler(c *gin.Context) {
 
 		if len(draftLayers) > 0 {
 			baseLayers = append(baseLayers, draftLayers...)
+		}
+
+		if pleLayers == nil && !remote && r.PLEFiles != nil {
+			pleLayers, err = convertPLEModelFromFiles(reqCtx, r.PLEFiles, fn)
+			if err != nil {
+				for _, badReq := range []error{errNoFilesProvided, errOnlyGGUFSupported, errUnknownType, errFilePath, errInvalidSplitGGUF, errMixedModelTypes, errAdapterAsModel} {
+					if errors.Is(err, badReq) {
+						send(gin.H{"error": err.Error(), "status": http.StatusBadRequest})
+						return
+					}
+				}
+				send(gin.H{"error": err.Error(), "status": http.StatusBadRequest})
+				return
+			}
+		}
+
+		if len(pleLayers) > 0 {
+			baseLayers = append(baseLayers, pleLayers...)
 		}
 
 		if len(r.Adapters) > 0 {
@@ -691,14 +739,36 @@ func remoteURL(raw string) (string, error) {
 }
 
 func convertModelFromFiles(ctx context.Context, files map[string]string, fn func(resp api.ProgressResponse)) ([]*modelLayer, error) {
-	return convertModelFromFilesWithMediaType(ctx, files, "", true, fn)
+	return convertModelFromFilesWithMediaType(ctx, files, "", true, fn, nil)
+}
+
+// convertModelFromFilesWithPLE converts the main model files with a
+// PLE table in scope: an incomplete split GGUF group whose missing
+// tensors the table exactly accounts for completes as its primary
+// shard (see collapseSplitGroupWithPLE). A nil table is the plain
+// conversion.
+func convertModelFromFilesWithPLE(ctx context.Context, files map[string]string, pleTable *modelLayer, fn func(resp api.ProgressResponse)) ([]*modelLayer, error) {
+	return convertModelFromFilesWithMediaType(ctx, files, "", true, fn, pleTable)
 }
 
 func convertDraftModelFromFiles(ctx context.Context, files map[string]string, fn func(resp api.ProgressResponse)) ([]*modelLayer, error) {
-	return convertModelFromFilesWithMediaType(ctx, files, manifest.MediaTypeImageDraft, false, fn)
+	return convertModelFromFilesWithMediaType(ctx, files, manifest.MediaTypeImageDraft, false, fn, nil)
 }
 
-func convertModelFromFilesWithMediaType(ctx context.Context, files map[string]string, mediaType string, detectTemplate bool, fn func(resp api.ProgressResponse)) ([]*modelLayer, error) {
+func convertPLEModelFromFiles(ctx context.Context, files map[string]string, fn func(resp api.ProgressResponse)) ([]*modelLayer, error) {
+	layers, err := convertModelFromFilesWithMediaType(ctx, files, manifest.MediaTypeImagePLE, false, fn, nil)
+	if err != nil {
+		return nil, err
+	}
+	for _, layer := range layers {
+		if layer.GGUF == nil || !isPLETableGGUF(layer.GGUF) {
+			return nil, fmt.Errorf("%w: %s is not a per-layer embedding table GGUF", errUnknownType, layer.From)
+		}
+	}
+	return layers, nil
+}
+
+func convertModelFromFilesWithMediaType(ctx context.Context, files map[string]string, mediaType string, detectTemplate bool, fn func(resp api.ProgressResponse), pleTable *modelLayer) ([]*modelLayer, error) {
 	modelType, err := detectModelTypeFromFiles(files)
 	if err != nil {
 		return nil, err
@@ -718,6 +788,10 @@ func convertModelFromFilesWithMediaType(ctx context.Context, files map[string]st
 		slices.Sort(filePaths)
 
 		splitCollector := newSplitGGUFCollector()
+		if mediaType == "" {
+			splitCollector.divertPLE = true
+			splitCollector.pleTable = pleTable
+		}
 		for _, filePath := range filePaths {
 			if err := ctx.Err(); err != nil {
 				return nil, err
@@ -927,6 +1001,11 @@ func createModel(ctx context.Context, r api.CreateRequest, name model.Name, base
 					ModelFormat:  "gguf",
 					Architecture: layer.GGUF.Architecture(),
 				}
+			case manifest.MediaTypeImagePLE:
+				config.PLE = &model.PLE{
+					ModelFormat: "gguf",
+					FileType:    layer.GGUF.FileType().String(),
+				}
 			}
 		}
 	}
@@ -1103,7 +1182,7 @@ func validateCreateManifestListRequest(r api.CreateRequest) error {
 	}
 
 	switch {
-	case r.From != "", r.RemoteHost != "", len(r.Files) > 0, len(r.DraftFiles) > 0, len(r.Adapters) > 0:
+	case r.From != "", r.RemoteHost != "", len(r.Files) > 0, len(r.DraftFiles) > 0, len(r.PLEFiles) > 0, len(r.Adapters) > 0:
 		return newManifestListRequestError("manifest list creation cannot be combined with model creation options")
 	case r.Template != "", r.System != "", r.License != nil, len(r.Parameters) > 0, len(r.Messages) > 0:
 		return newManifestListRequestError("manifest list creation cannot be combined with model creation options")
@@ -1135,7 +1214,9 @@ func ggufLayersWithMediaType(digest, sourceName, mediaType string, fn func(resp 
 	}
 	if mediaType == "" {
 		mediaType = "application/vnd.ollama.image.model"
-		if isProjectorGGUF(metadata) {
+		if isPLETableGGUF(metadata) {
+			mediaType = manifest.MediaTypeImagePLE
+		} else if isProjectorGGUF(metadata) {
 			mediaType = "application/vnd.ollama.image.projector"
 		}
 	}
@@ -1199,6 +1280,14 @@ func convertAdaptersToLayers(adapters map[string]string, fn func(resp api.Progre
 	}
 
 	return layers, nil
+}
+
+// isPLETableGGUF reports whether a GGUF is a per-layer embedding (PLE)
+// table: it carries the per-layer token embedding tensor and no
+// transformer blocks. The main model artefact of a split-table pair
+// always has blocks, so the two halves are unambiguous.
+func isPLETableGGUF(metadata *gguf.Metadata) bool {
+	return metadata.BlockCount() == 0 && len(metadata.TensorInfos("per_layer_token_embd")) > 0
 }
 
 func isProjectorGGUF(metadata *gguf.Metadata) bool {

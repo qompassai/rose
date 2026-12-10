@@ -693,6 +693,14 @@ type CreateRequest struct {
 	// DraftFiles maps draft source file names to their SHA-256 digests.
 	DraftFiles map[string]string `json:"draft_files,omitempty"`
 
+	// PLEFiles maps per-layer embedding (PLE) table source file names to
+	// their SHA-256 digests. A model created with a PLE table is a
+	// split-table model: the llama.cpp engine loads the table via --ple,
+	// pinned to host RAM, alongside the main GGUF on the GPU path.
+	// Exactly one table file is supported; the digest is the table's
+	// content pin, verified again at load time.
+	PLEFiles map[string]string `json:"ple_files,omitempty"`
+
 	// Adapters is a map of LoRA adapters to include when creating the model.
 	// Keys are file names and values are blob digests of GGUF adapter files
 	// (general.type "adapter"), applied by the llama.cpp engine at load

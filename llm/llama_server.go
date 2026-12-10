@@ -176,6 +176,7 @@ type llamaServerLaunchConfig struct {
 	modelArch            string
 	draftType            string
 	projectors           []string
+	pleTablePath         string
 	mmprojMemory         uint64
 	modelLayers          uint64
 	adapters             []string
@@ -382,6 +383,7 @@ func startLlamaServer(launch llamaServerLaunchConfig, out io.Writer) (cmd *exec.
 	params = appendJinjaArgs(params, launch.config)
 
 	params = appendMMProjArgs(params, launch)
+	params = appendPLEArgs(params, launch.pleTablePath)
 	params = appendDraftArgs(params, launch.draftType, launch.config.DraftModelPath, launch.opts)
 
 	params = append(params, qwenVLServerArgs(launch.modelArch)...)
@@ -917,6 +919,13 @@ func NewLlamaServerRunner(
 			return nil, err
 		}
 	}
+	// A split-table profile starts only with both of its artefacts
+	// present and matching their manifest pins; verification failure
+	// is a named refusal and no process is started.
+	if err := verifySplitTableArtefacts(modelPath, config); err != nil {
+		return nil, err
+	}
+
 	splitModel, err := materializeSplitModels(f.Files(), projectors, config)
 	if err != nil {
 		return nil, err
@@ -942,6 +951,7 @@ func NewLlamaServerRunner(
 		modelArch:    arch,
 		draftType:    draftType,
 		projectors:   slices.Clone(splitModel.projectors),
+		pleTablePath: config.PLETablePath,
 		mmprojMemory: mmprojMemory,
 		modelLayers:  f.KV().BlockCount() + 1,
 		adapters:     slices.Clone(adapters),

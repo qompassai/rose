@@ -24,6 +24,7 @@ type ConfigV2 struct {
 	EmbedLen     int      `json:"embedding_length,omitempty"`
 	BaseName     string   `json:"base_name,omitempty"`
 	Draft        *Draft   `json:"draft,omitempty"`
+	PLE          *PLE     `json:"ple,omitempty"`
 }
 
 // AddCapabilities preserves inherited and inferred capabilities.
@@ -33,6 +34,15 @@ func (c *ConfigV2) AddCapabilities(capabilities ...string) {
 			c.Capabilities = append(c.Capabilities, capability)
 		}
 	}
+}
+
+// PLE describes a per-layer embedding (PLE) table stored in the same
+// manifest as its main model: the second artefact of a split-table
+// model. The table's content pin is its manifest layer digest; this
+// record is the derived, human-readable half of the pair.
+type PLE struct {
+	ModelFormat string `json:"model_format,omitempty"`
+	FileType    string `json:"file_type,omitempty"`
 }
 
 // Draft describes an auxiliary draft model stored in the same manifest.

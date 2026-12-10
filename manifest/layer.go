@@ -25,9 +25,15 @@ const (
 
 	MediaTypeImageModel     = "application/vnd.ollama.image.model"
 	MediaTypeImageProjector = "application/vnd.ollama.image.projector"
-	MediaTypeImageAdapter   = "application/vnd.ollama.image.adapter"
-	MediaTypeImageEmbed     = "application/vnd.ollama.image.embed"
-	MediaTypeImageTemplate  = "application/vnd.ollama.image.template"
+	// MediaTypeImagePLE carries a per-layer embedding (PLE) table GGUF:
+	// the second artefact of a split-table model. The llama.cpp engine
+	// loads it via --ple with the embedding tensor pinned to host RAM,
+	// while the main model artefact follows the normal GPU placement
+	// path. The layer digest is the table's content pin.
+	MediaTypeImagePLE      = "application/vnd.ollama.image.ple"
+	MediaTypeImageAdapter  = "application/vnd.ollama.image.adapter"
+	MediaTypeImageEmbed    = "application/vnd.ollama.image.embed"
+	MediaTypeImageTemplate = "application/vnd.ollama.image.template"
 	// MediaTypeImageChatTemplate carries a jinja chat template supplied
 	// at create time, rendered by the native (llama-server) chat path
 	// in place of any GGUF-embedded tokenizer.chat_template.
