@@ -24,7 +24,16 @@ intentionally skipped so a developer can iterate on a local llama.cpp tree.
   KV edits, tensor renames, skip-prefix tracking, tensor load operations, and
   small tensor repacking primitives.
 - `001-llama-cpp-hooks.patch` - small additive call-site edits in llama.cpp files.
-  It currently touches `src/llama-model-loader.cpp` and `tools/mtmd/clip.cpp`.
+  It currently touches `src/llama-model-loader.cpp` only. Until the b11556
+  pin it also carried call sites in `tools/mtmd/clip.cpp`; upstream deleted
+  that file in the mtmd restructure (per-model graph sources under
+  `tools/mtmd/models/`) before the first `--ple`-carrying tag (b12233), so
+  no llama.cpp tag offers both `--ple` and the clip loader. The clip-side
+  hooks (items 4-5 below) are therefore unhooked at b12233: the handlers in
+  `llama-ollama-compat.cpp` remain compiled but are never called, and
+  monolithic vision GGUF translation through mtmd is inert until the call
+  sites are re-homed onto the new mtmd architecture (pin bump 2026-12-10,
+  PLE cure lane).
 - `compat.cmake` - CMake glue that invokes the shared
   `cmake/apply-git-patches.cmake` idempotent applier (used by
   `llama/server/CMakeLists.txt`) for every `*.patch` under
@@ -56,10 +65,12 @@ The layer runs at a small set of loader hook points:
    requested (offset, size) range from it, so quantize memory stays at one
    op tensor, matching the whole-tensor `load_data_for` read it replaced.
 4. `mtmd/clip` constructor: `translate_clip_metadata` rewrites a clip-facing
-   view of monolithic GGUFs into the mmproj form expected by llama.cpp.
+   view of monolithic GGUs into the mmproj form expected by llama.cpp.
+   UNHOOKED at b12233 — the host file no longer exists upstream (see the
+   patch note above).
 5. `mtmd/clip` tensor load loop: `maybe_load_tensor` applies clip-side load
    operations, such as F16 to F32 promotion, QKV merge, tensor repack, tensor
-   split, or zero-fill.
+   split, or zero-fill. UNHOOKED at b12233, same cause.
 
 Files that do not match a supported published-model marker are left unchanged.
 Setting `OLLAMA_LLAMA_CPP_COMPAT=0` disables the hook bodies for internal
@@ -120,7 +131,6 @@ fresh checkout and run:
 cd /path/to/llama.cpp
 git diff -- \
     src/llama-model-loader.cpp \
-    tools/mtmd/clip.cpp \
     > /path/to/ollama/llama/compat/001-llama-cpp-hooks.patch
 ```
 
