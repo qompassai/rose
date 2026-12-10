@@ -13,9 +13,12 @@
 //        translate_metadata()        — mutate KVs / tensor metadata
 //        should_skip_tensor()        — filter weights_map population
 //
-//   2. tools/mtmd/clip.cpp (mmproj load):
+//   2. tools/mtmd/mtmd-model.cpp (mmproj load; was tools/mtmd/clip.cpp
+//      until upstream deleted it in the mtmd restructure — call sites
+//      re-homed onto mtmd_model_loader / mtmd_model, 2026-12-10):
 //        translate_clip_metadata()   — rewrite KVs + tensor names for clip
 //        maybe_load_tensor()         — override file read (e.g. F16->F32)
+//        maybe_clip_mmproj_embd()    — override mmproj embedding size
 //
 // Detection is per-arch; for any non-Ollama file every entry point is a
 // no-op. Per-arch logic lives in anonymous-namespace handle_<arch>()
@@ -57,12 +60,13 @@ LLAMA_API bool translate_metadata(const llama_model_loader * ml,
 // tensors from the text model's view without modifying the gguf_context.
 LLAMA_API bool should_skip_tensor(const llama_model_loader * ml, const char * tensor_name);
 
-// Called from clip_model_loader's constructor. Rewrites the clip-facing
+// Called from mtmd_model_loader's constructor. Rewrites the clip-facing
 // view of the metadata (arch=clip, clip.vision.* KVs, renamed tensors)
 // so the rest of clip.cpp can load a monolithic GGUF unchanged.
 LLAMA_API void translate_clip_metadata(gguf_context * meta, ggml_context * ctx);
 
-// Called from clip.cpp's tensor-loading loop, before the normal file read.
+// Called from mtmd_model_loader::load_tensors' data loop, before the
+// normal file read.
 // If this tensor was marked for type promotion by translate_clip_metadata
 // (e.g. F16->F32), performs the conversion and writes the result into
 // `cur` (host memcpy or backend_tensor_set based on `buft`). Returns true
@@ -96,7 +100,8 @@ LLAMA_API const void * maybe_load_text_tensor_range(const llama_model_loader * m
                                           size_t size,
                                           void * buf);
 
-// Called from clip_n_mmproj_embd() before the upstream switch. Returns a
+// Called from mtmd_model::n_mmproj_embd() before the upstream switch.
+// Returns a
 // positive embedding size only for Ollama compatibility cases whose projector
 // metadata already follows upstream naming, but whose legacy projector type
 // is missing from that helper in the pinned llama.cpp version.
