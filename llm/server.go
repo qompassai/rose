@@ -100,6 +100,13 @@ type LlamaServerConfig struct {
 	// ModelLayerDigest is the manifest digest pin for the main model
 	// file. It is enforced only for split-table profiles.
 	ModelLayerDigest string
+	// ModelFileName is the main model file's original filename as
+	// recorded in the manifest's model layer. Only split-table
+	// staging consumes it: llama.cpp derives a split model's
+	// backbone from the main file's name, so the runner stages the
+	// main model under this name before launch (see ple.go). Other
+	// profiles ignore it.
+	ModelFileName string
 }
 
 // IsLlamaCPP reports whether the server is backed by the llama.cpp

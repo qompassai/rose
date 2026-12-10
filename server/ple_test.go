@@ -179,3 +179,54 @@ func TestPLEEngineError(t *testing.T) {
 		t.Fatalf("expected nil for a table-less MLX model, got %v", err)
 	}
 }
+
+func TestGetModelPLEModelFileName(t *testing.T) {
+	t.Setenv("ROSE_MODELS", t.TempDir())
+
+	_, mainDigest := createBinFile(t, gguftest.KV{
+		"general.architecture": "test",
+		"test.block_count":     uint32(2),
+	}, []*gguftest.Tensor{})
+	_, tableDigest := createBinFile(t, gguftest.KV{
+		"general.architecture": "test",
+	}, []*gguftest.Tensor{
+		{
+			Name:     "per_layer_token_embd.weight",
+			Type:     gguf.TensorTypeF32,
+			Shape:    []uint64{1, 1},
+			WriterTo: bytes.NewReader(make([]byte, 4)),
+		},
+	})
+
+	// The recorded filename is what llama.cpp's split derivation
+	// reads at load time; it must travel from the manifest's model
+	// layer to the runner config unchanged.
+	const recorded = "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf"
+	modelLayer, err := manifest.NewLayerFromLayer(mainDigest, "application/vnd.ollama.image.model", recorded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	configLayer, err := createConfigLayer(model.ConfigV2{
+		ModelFormat:   "gguf",
+		ModelFamily:   "test",
+		ModelFamilies: []string{"test"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manifest.WriteManifest(model.ParseName("ple-named"), *configLayer,
+		[]manifest.Layer{modelLayer, pleLayer(t, tableDigest)}); err != nil {
+		t.Fatal(err)
+	}
+
+	m, err := GetModelForRunner("ple-named", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.ModelFileName != recorded {
+		t.Fatalf("expected ModelFileName %q, got %q", recorded, m.ModelFileName)
+	}
+	if config := llamaServerConfigForModel(m); config.ModelFileName != recorded {
+		t.Fatalf("expected runner config ModelFileName %q, got %q", recorded, config.ModelFileName)
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -42,6 +43,20 @@ var (
 	// an artefact without the digest pin the profile must carry, or a
 	// pin without the artefact it pins.
 	ErrPLEUnpinnedArtefact = errors.New("split-table profile refused: artefact has no digest pin")
+	// ErrPLEUnsafeModelName reports a split-table profile whose
+	// manifest-recorded main model filename cannot serve as a
+	// staging name: it is empty or not a plain filename. The staging
+	// path is built from this manifest string, so anything that
+	// could escape the staging directory is refused outright.
+	ErrPLEUnsafeModelName = errors.New("split-table profile refused: manifest model filename is not a plain filename")
+	// ErrPLEStageArtefact reports a split-table profile whose main
+	// model could not be staged under its recorded filename.
+	// Staging is a hardlink into a runner-owned directory on the
+	// blob's own filesystem; any failure is a refusal — the artefact
+	// is never copied, and the blob path (whose name collapses the
+	// split derivation this staging restores) is never passed in
+	// its place.
+	ErrPLEStageArtefact = errors.New("split-table profile refused: could not stage main model under its recorded filename")
 )
 
 // appendPLEArgs adds the split-table launch flags for a profile whose
@@ -130,4 +145,52 @@ func normalizeDigest(digest string) string {
 		return digest
 	}
 	return "sha256:" + digest
+}
+
+// splitTableStagedName validates the manifest-recorded filename a
+// split-table profile's main model is staged under. The name is a
+// manifest string — data, not a path — so it is accepted only if it
+// is a plain filename: non-empty, neither dot entry, no separator of
+// either OS flavour, no NUL, and identical to its own base name and
+// cleaned form. Anything else is refused, so the staged path
+// filepath.Join(dir, name) cannot escape dir by construction.
+func splitTableStagedName(recorded string) (string, error) {
+	if recorded == "" || recorded == "." || recorded == ".." ||
+		strings.ContainsAny(recorded, "/\\") || strings.ContainsRune(recorded, 0) ||
+		filepath.Base(recorded) != recorded || filepath.Clean(recorded) != recorded {
+		return "", fmt.Errorf("%w: %q", ErrPLEUnsafeModelName, recorded)
+	}
+	return recorded, nil
+}
+
+// stageSplitTableMainModel hardlinks the main model at modelPath
+// into a fresh runner-owned directory under the filename the
+// manifest recorded for it, and returns the staged path and the
+// directory (the caller owns the directory's removal, through the
+// runner's split-directory lifecycle). llama.cpp derives a split
+// model's backbone list from the main file's name; rose's blob path
+// carries no such name, so unstaged the PLE table is misclassified
+// as a backbone shard and the load is rejected. The directory is
+// created beside the blob (under the split-directory prefix, so the
+// orphan pruner reaps it too), which makes the hardlink
+// same-filesystem by construction; a link failure is still a named
+// refusal — the artefact is never copied and the blob path is never
+// passed in its place.
+func stageSplitTableMainModel(modelPath, recordedName string) (string, string, error) {
+	name, err := splitTableStagedName(recordedName)
+	if err != nil {
+		return "", "", err
+	}
+	dir, err := os.MkdirTemp(filepath.Dir(modelPath), splitModelDirPrefix+"ple-")
+	if err != nil {
+		return "", "", fmt.Errorf("%w: create staging directory beside %s: %w",
+			ErrPLEStageArtefact, modelPath, err)
+	}
+	staged := filepath.Join(dir, name)
+	if err := os.Link(modelPath, staged); err != nil {
+		_ = os.RemoveAll(dir)
+		return "", "", fmt.Errorf("%w: hardlink %s to %s: %w",
+			ErrPLEStageArtefact, modelPath, staged, err)
+	}
+	return staged, dir, nil
 }

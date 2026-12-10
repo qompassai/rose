@@ -77,9 +77,14 @@ type Model struct {
 	// ModelLayerDigest is the same pin for the main model layer; the
 	// llama.cpp runner verifies both artefacts against these pins
 	// before it starts.
-	PLEPath            string
-	PLEDigest          string
-	ModelLayerDigest   string
+	PLEPath          string
+	PLEDigest        string
+	ModelLayerDigest string
+	// ModelFileName is the main model layer's manifest-recorded
+	// original filename (the layer's From). The llama.cpp runner
+	// stages a split-table profile's main model under this name
+	// before launch; see llm's split-table staging.
+	ModelFileName      string
 	ParentModel        string
 	HasChatTemplate    bool
 	HasGoTemplate      bool
@@ -822,6 +827,7 @@ func GetModelForRunner(name, runner string) (*Model, error) {
 			}
 			m.ModelPath = filename
 			m.ModelLayerDigest = layer.Digest
+			m.ModelFileName = layer.From
 			m.ParentModel = layer.From
 			if m.isGGUF() {
 				md, err := readGGUFMetadata(layer.Digest)

@@ -932,6 +932,28 @@ func NewLlamaServerRunner(
 	}
 	config.DraftModelPath = splitModel.draftModelPath
 
+	// A split-table profile whose main model the materializer left
+	// at the blob path — the usual case, where the GGUF declares the
+	// split but the table artefact replaces the missing shard, so
+	// there is only one file to materialize — would launch under a
+	// name that collapses llama.cpp's split derivation and gets the
+	// table rejected as a backbone shard. Stage the main model under
+	// its manifest-recorded filename instead; the staged directory
+	// joins the runner's split-directory lifecycle.
+	if config.PLETablePath != "" && splitModel.modelPath == modelPath {
+		stagedPath, stageDir, err := stageSplitTableMainModel(modelPath, config.ModelFileName)
+		if err != nil {
+			_, cleanupErr := removeSplitModelDirs(splitModel.dirs)
+			return nil, errors.Join(err, cleanupErr)
+		}
+		splitModel.modelPath = stagedPath
+		splitModel.dirs = append(splitModel.dirs, stageDir)
+		if len(splitModel.projectors) > 0 && splitModel.projectors[0] == modelPath {
+			splitModel.projectors = slices.Clone(splitModel.projectors)
+			splitModel.projectors[0] = stagedPath
+		}
+	}
+
 	gpuLibs := ml.LibraryPaths(gpus)
 	status := NewStatusWriter(os.Stderr)
 

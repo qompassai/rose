@@ -2780,6 +2780,7 @@ func llamaServerConfigForModel(m *Model) llm.LlamaServerConfig {
 		PLETablePath:         m.PLEPath,
 		PLETableDigest:       m.PLEDigest,
 		ModelLayerDigest:     m.ModelLayerDigest,
+		ModelFileName:        m.ModelFileName,
 	}
 }
 
