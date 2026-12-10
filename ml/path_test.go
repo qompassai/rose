@@ -69,7 +69,6 @@ func TestFindLibOllamaPath(t *testing.T) {
 			name: "local linux underscore dist layout",
 			search: libOllamaPathSearch{
 				executable: filepath.Join(root, "linux-dev", "rose"),
-				workingDir: filepath.Join(root, "linux-dev"),
 				goos:       "linux",
 				goarch:     "amd64",
 			},
@@ -90,7 +89,6 @@ func TestFindLibOllamaPath(t *testing.T) {
 			name: "darwin local build layout before executable directory fallback",
 			search: libOllamaPathSearch{
 				executable: filepath.Join(root, "darwin-dev", "rose"),
-				workingDir: filepath.Join(root, "darwin-dev"),
 				goos:       "darwin",
 				goarch:     "arm64",
 			},
@@ -112,5 +110,56 @@ func TestFindLibOllamaPath(t *testing.T) {
 				t.Fatalf("findLibOllamaPath() = %q, want %q; candidates: %v", got, tt.want, libOllamaPathCandidates(tt.search))
 			}
 		})
+	}
+}
+
+// TestFindLibOllamaPathIgnoresForeignWorkingDir is the regression test
+// for the PLE Stage B discovery failure (2026-12-10): library-path
+// resolution is rooted at the executable only, so a serve launched
+// from an unrelated working directory resolves the same bundled
+// library root as one launched from the tree.
+func TestFindLibOllamaPathIgnoresForeignWorkingDir(t *testing.T) {
+	root := t.TempDir()
+
+	installLib := filepath.Join(root, "install", "lib", "rose")
+	if err := os.MkdirAll(installLib, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	foreign := filepath.Join(root, "foreign")
+	if err := os.MkdirAll(filepath.Join(foreign, "build", "lib", "rose"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	prev, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(foreign); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chdir(prev) }()
+
+	got := findLibOllamaPath(libOllamaPathSearch{
+		executable: filepath.Join(root, "install", "bin", "rose"),
+		goos:       "linux",
+		goarch:     "amd64",
+	})
+	if got != installLib {
+		t.Fatalf("findLibOllamaPath() = %q, want %q; candidates: %v", got, installLib, libOllamaPathCandidates(libOllamaPathSearch{executable: filepath.Join(root, "install", "bin", "rose"), goos: "linux", goarch: "amd64"}))
+	}
+
+	// A bare executable must fall back to its own directory, never to
+	// a layout that exists only under the working directory.
+	bareDir := filepath.Join(root, "bare")
+	if err := os.MkdirAll(bareDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got = findLibOllamaPath(libOllamaPathSearch{
+		executable: filepath.Join(bareDir, "rose"),
+		goos:       "linux",
+		goarch:     "amd64",
+	})
+	if got != bareDir {
+		t.Fatalf("findLibOllamaPath() = %q, want executable-directory fallback %q", got, bareDir)
 	}
 }

@@ -13,7 +13,6 @@ import (
 type llamaCppBinarySearch struct {
 	libOllamaPath string
 	executable    string
-	workingDir    string
 	goos          string
 	goarch        string
 }
@@ -26,11 +25,9 @@ func defaultLlamaCppBinarySearch() llamaCppBinarySearch {
 		}
 	}
 
-	workingDir, _ := os.Getwd()
 	return llamaCppBinarySearch{
 		libOllamaPath: ml.LibOllamaPath,
 		executable:    executable,
-		workingDir:    workingDir,
 		goos:          runtime.GOOS,
 		goarch:        runtime.GOARCH,
 	}
@@ -47,6 +44,15 @@ func findLlamaCppBinary(name string, search llamaCppBinarySearch) (string, []str
 	return "", candidates, os.ErrNotExist
 }
 
+// llamaCppBinaryCandidates lists the locations searched for a bundled
+// llama.cpp binary. Every candidate is rooted at the rose executable's
+// own tree (its install layout, its local build/dist layouts, or its
+// build outputs) or at ml.LibOllamaPath, which is itself resolved from
+// the executable. The process working directory is deliberately never
+// consulted: a serve launched from an unrelated directory must find the
+// same binary as one launched from the tree (PLE Stage B, 2026-12-10 —
+// a restart whose cwd was outside the tree failed with "llama-server
+// binary not found" while the identical binary worked from the tree).
 func llamaCppBinaryCandidates(name string, search llamaCppBinarySearch) []string {
 	goos := search.goos
 	if goos == "" {
@@ -113,15 +119,6 @@ func llamaCppBinaryCandidates(name string, search llamaCppBinarySearch) []string
 		}
 	}
 
-	if search.executable != "" {
-		exeDir := filepath.Dir(search.executable)
-		addPackagedLayoutDirs(exeDir)
-		addLocalLayoutDirs(exeDir)
-	}
-	if search.workingDir != "" {
-		addLocalLayoutDirs(search.workingDir)
-	}
-
 	addBuildOutputDirs := func(base string) {
 		if base == "" {
 			return
@@ -137,10 +134,13 @@ func llamaCppBinaryCandidates(name string, search llamaCppBinarySearch) []string
 			add(m)
 		}
 	}
+
 	if search.executable != "" {
-		addBuildOutputDirs(filepath.Dir(search.executable))
+		exeDir := filepath.Dir(search.executable)
+		addPackagedLayoutDirs(exeDir)
+		addLocalLayoutDirs(exeDir)
+		addBuildOutputDirs(exeDir)
 	}
-	addBuildOutputDirs(search.workingDir)
 
 	return candidates
 }

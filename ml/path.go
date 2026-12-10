@@ -8,7 +8,6 @@ import (
 
 type libOllamaPathSearch struct {
 	executable string
-	workingDir string
 	goos       string
 	goarch     string
 }
@@ -16,6 +15,11 @@ type libOllamaPathSearch struct {
 // LibOllamaPath is the root used to find bundled llama.cpp and MLX runtime
 // libraries. GPU-specific libraries live in backend subdirectories such as
 // cuda_v12, rocm_v7_2, vulkan, and mlx_cuda_v13.
+//
+// The path is resolved from the rose executable's own tree only. The
+// process working directory is deliberately never consulted: library
+// discovery must not change with the directory a serve happens to be
+// launched from (PLE Stage B, 2026-12-10).
 var LibOllamaPath = func() string {
 	exe, err := os.Executable()
 	if err != nil {
@@ -25,14 +29,8 @@ var LibOllamaPath = func() string {
 		exe = eval
 	}
 
-	cwd, err := os.Getwd()
-	if err != nil {
-		cwd = ""
-	}
-
 	return findLibOllamaPath(libOllamaPathSearch{
 		executable: exe,
-		workingDir: cwd,
 		goos:       runtime.GOOS,
 		goarch:     runtime.GOARCH,
 	})
@@ -98,7 +96,6 @@ func libOllamaPathCandidates(search libOllamaPathSearch) []string {
 			add(exeDir)
 		}
 	}
-	addLocalLibOllamaPaths(add, search.workingDir, goos, goarch)
 
 	return candidates
 }

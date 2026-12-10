@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -78,7 +79,6 @@ func TestLlamaCppBinaryCandidates(t *testing.T) {
 			name: "local top-level executable on linux",
 			search: llamaCppBinarySearch{
 				executable: filepath.Join(root, "rose"),
-				workingDir: root,
 				goos:       "linux",
 				goarch:     "amd64",
 			},
@@ -92,7 +92,6 @@ func TestLlamaCppBinaryCandidates(t *testing.T) {
 			name: "local top-level executable on windows",
 			search: llamaCppBinarySearch{
 				executable: filepath.Join(root, "rose.exe"),
-				workingDir: root,
 				goos:       "windows",
 				goarch:     "amd64",
 			},
@@ -105,7 +104,6 @@ func TestLlamaCppBinaryCandidates(t *testing.T) {
 			name: "local top-level executable on darwin",
 			search: llamaCppBinarySearch{
 				executable: filepath.Join(root, "rose"),
-				workingDir: root,
 				goos:       "darwin",
 				goarch:     "arm64",
 			},
@@ -120,7 +118,6 @@ func TestLlamaCppBinaryCandidates(t *testing.T) {
 			search: llamaCppBinarySearch{
 				libOllamaPath: filepath.Join(root, "install", "lib", "rose"),
 				executable:    filepath.Join(root, "app", "rose"),
-				workingDir:    filepath.Join(root, "work"),
 				goos:          "linux",
 				goarch:        "amd64",
 			},
@@ -165,11 +162,83 @@ func TestLlamaCppBinarySearchPrefersPlatformBuildOutput(t *testing.T) {
 		}
 	}
 
-	got, _, err := findLlamaCppBinary("llama-quantize", llamaCppBinarySearch{workingDir: root})
+	got, _, err := findLlamaCppBinary("llama-quantize", llamaCppBinarySearch{executable: filepath.Join(root, "rose")})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got != cudaBin {
 		t.Fatalf("findLlamaCppBinary = %q, want %q", got, cudaBin)
+	}
+}
+
+// TestLlamaCppBinarySearchIgnoresForeignWorkingDir is the regression
+// test for the PLE Stage B discovery failure (2026-12-10): a rose serve
+// restarted with its working directory outside the tree reported
+// "llama-server binary not found" even though the bundled server sat in
+// the executable's own build tree. Discovery is rooted at the
+// executable only; a foreign working directory — even one containing a
+// complete decoy layout — must neither redirect nor rescue it.
+func TestLlamaCppBinarySearchIgnoresForeignWorkingDir(t *testing.T) {
+	name := llamaCppBinaryName("llama-server", runtime.GOOS)
+
+	// The executable's own tree, with the bundled server in its local
+	// build layout.
+	exeTree := t.TempDir()
+	exe := filepath.Join(exeTree, "rose")
+	want := filepath.Join(exeTree, "build", "lib", "rose", name)
+	if err := os.MkdirAll(filepath.Dir(want), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(want, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// A foreign working directory carrying a decoy server in the same
+	// layout shape.
+	foreign := t.TempDir()
+	decoy := filepath.Join(foreign, "build", "lib", "rose", name)
+	if err := os.MkdirAll(filepath.Dir(decoy), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(decoy, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	prev, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(foreign); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chdir(prev) }()
+
+	search := llamaCppBinarySearch{executable: exe, goos: runtime.GOOS, goarch: runtime.GOARCH}
+	for _, candidate := range llamaCppBinaryCandidates("llama-server", search) {
+		if strings.HasPrefix(candidate, foreign+string(filepath.Separator)) {
+			t.Fatalf("candidate %q is rooted at the foreign working directory; all candidates: %v", candidate, llamaCppBinaryCandidates("llama-server", search))
+		}
+	}
+	got, _, err := findLlamaCppBinary("llama-server", search)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("findLlamaCppBinary = %q, want the executable-tree server %q", got, want)
+	}
+
+	// The production search must not feed the process working
+	// directory into discovery at all: run from inside the decoy tree,
+	// the default search (whose executable is this test binary, far
+	// from any bundled layout) must not surface the decoy.
+	if _, _, err := findLlamaCppBinary("llama-server", defaultLlamaCppBinarySearch()); err == nil {
+		t.Fatal("default search found a llama-server via the foreign working directory")
+	}
+
+	// A bare executable outside any layout must not be rescued by the
+	// working directory's decoy.
+	bare := filepath.Join(t.TempDir(), "rose")
+	if _, _, err := findLlamaCppBinary("llama-server", llamaCppBinarySearch{executable: bare, goos: runtime.GOOS, goarch: runtime.GOARCH}); err == nil {
+		t.Fatal("findLlamaCppBinary succeeded for a bare executable from a foreign working directory; the working directory must not feed discovery")
 	}
 }
