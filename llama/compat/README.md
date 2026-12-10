@@ -28,7 +28,11 @@ intentionally skipped so a developer can iterate on a local llama.cpp tree.
   pin it also carried call sites in `tools/mtmd/clip.cpp`; upstream deleted
   that file in the mtmd restructure (per-model graph sources under
   `tools/mtmd/models/`) before the first `--ple`-carrying tag (b12233), so
-  no llama.cpp tag offers both `--ple` and the clip loader. The clip-side
+  no llama.cpp tag offers both `--ple` and the clip loader. The pin of
+  record is v1.1.1, not b12233: b12233 carries the `--ple` argument but
+  cannot load the qwen4exp PLE pair (its vocabulary code rejects the
+  `qwen4` pre-tokenizer, added upstream 2026-12-03 in #33626); v1.1.1 is
+  the first semver tag carrying both `--ple` and the qwen4 support. The clip-side
   hooks (items 4-5 below) are therefore unhooked at b12233: the handlers in
   `llama-ollama-compat.cpp` remain compiled but are never called, and
   monolithic vision GGUF translation through mtmd is inert until the call
