@@ -1,3 +1,2 @@
-# CLAUDE.md
-
-See `AGENTS.md` for the shared agent instructions for this repository.
+<!-- CLAUDE.md is an import shim: AGENTS.md is the canonical agent guide for this repo. -->
+@AGENTS.md
