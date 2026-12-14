@@ -2521,6 +2521,57 @@ func NewCLI() *cobra.Command {
 	}
 	identityKeyCmd.Flags().Bool("adopt", false, "Ratify an existing identity keypair in place instead of provisioning a new one")
 
+	fitCmd := &cobra.Command{
+		Use:   "fit MODEL",
+		Short: "Estimate whether a model fits in memory before loading it",
+		Args:  cobra.ExactArgs(1),
+		RunE:  FitHandler,
+	}
+
+	fitCmd.Flags().String("workload", "chat", "Workload to rank variants for (chat, coder, batch)")
+	fitCmd.Flags().Int("ctx", 0, "Price only this context size (default: the full ladder)")
+	fitCmd.Flags().Int("gpu", -1, "Index of the GPU to price against (default: largest discrete GPU)")
+	fitCmd.Flags().Bool("all", false, "Show every priced variant, not just the top 10")
+	fitCmd.Flags().Bool("json", false, "Emit the estimate as JSON")
+
+	tuneCmd := &cobra.Command{
+		Use:   "tune MODEL",
+		Short: "Measure serving configurations on this machine and save the winner as a named tuning profile",
+		Args:  cobra.ExactArgs(1),
+		RunE:  TuneRunHandler,
+	}
+
+	tuneCmd.Flags().String("name", "", "Name for the saved tuning profile (default: <model>-<workload>)")
+	tuneCmd.Flags().String("workload", "chat", "Workload the tuning is for (chat, coder, batch)")
+	tuneCmd.Flags().Int("ctx", 0, "Context size to tune at (default: the model's configured context)")
+	tuneCmd.Flags().Duration("budget", 12*time.Minute, "Time budget for the sweep")
+	tuneCmd.Flags().Int("gpu", -1, "Index of the GPU to tune on (default: largest discrete GPU)")
+	tuneCmd.Flags().Bool("json", false, "Emit the saved profile as JSON")
+
+	tuneListCmd := &cobra.Command{
+		Use:   "list",
+		Short: "List saved tuning profiles",
+		Args:  cobra.ExactArgs(0),
+		RunE:  TuneListHandler,
+	}
+
+	tuneShowCmd := &cobra.Command{
+		Use:   "show NAME",
+		Short: "Show a tuning profile (refused when the profile is stale for this machine/build)",
+		Args:  cobra.ExactArgs(1),
+		RunE:  TuneShowHandler,
+	}
+
+	tuneRevalidateCmd := &cobra.Command{
+		Use:   "revalidate NAME",
+		Short: "Re-measure a stale tuning profile on this machine and refresh its fingerprints",
+		Args:  cobra.ExactArgs(1),
+		RunE:  TuneRevalidateHandler,
+	}
+	tuneRevalidateCmd.Flags().Duration("budget", 3*time.Minute, "Time budget for the revalidation sweep")
+
+	tuneCmd.AddCommand(tuneListCmd, tuneShowCmd, tuneRevalidateCmd)
+
 	envVars := envconfig.AsMap()
 
 	envs := []envconfig.EnvVar{envVars["ROSE_HOST"]}
@@ -2588,6 +2639,8 @@ func NewCLI() *cobra.Command {
 		gpuDiscoverCmd,
 		registryKeyCmd,
 		identityKeyCmd,
+		fitCmd,
+		tuneCmd,
 		launch.LaunchCmd(checkServerHeartbeat, runInteractiveTUI),
 	)
 
