@@ -23,6 +23,7 @@ import (
 	"os/signal"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -98,7 +99,10 @@ type Server struct {
 	sched         *Scheduler
 	defaultNumCtx int
 	requestLogger *inferenceRequestLogger
-	modelCaches   *modelCaches
+	// opsMu guards opsRequests, the ops console's request log.
+	opsMu       sync.Mutex
+	opsRequests *opsRequestLog
+	modelCaches *modelCaches
 	// protocol is the transport mode of the listener Serve bound, reported
 	// by /api/version (decision D4). Empty means no listener was bound
 	// through Serve and the handler reports the plaintext protocol.
@@ -2274,13 +2278,18 @@ func (s *Server) GenerateRoutes() (http.Handler, error) {
 	r.Use(
 		cors.New(corsConfig),
 		allowedHostsMiddleware(s.addr),
-		// Opt-in API bearer token (ROSE_API_TOKEN). Runs after CORS so
-		// browser preflight (OPTIONS, which carries no credentials and
-		// runs no operation) is answered by the CORS layer as upstream.
-		// With the token unset this is a pass-through; with it set, it
-		// guards the /api/* and /v1/* trees — see
-		// middleware.APITokenMiddleware for the scope decision.
-		middleware.APITokenMiddleware(envconfig.APIToken()),
+		// Ops request accounting. Runs before the credential check
+		// so refused requests are recorded too; it records only the
+		// inference routes (see ops_accounting.go).
+		s.opsAccountingMiddleware(),
+		// API credential check: ROSE_API_TOKEN and the ops API keys
+		// (docs/ops-console.md). Runs after CORS so browser preflight
+		// (OPTIONS, which carries no credentials and runs no operation)
+		// is answered by the CORS layer as upstream. With no token set
+		// and no key issued this is a pass-through; otherwise it guards
+		// the /api/* and /v1/* trees — the scope decision is
+		// middleware.APITokenMiddleware's, kept in sync in ops_auth.go.
+		s.opsCredentialsMiddleware(),
 	)
 
 	// General
@@ -2331,6 +2340,11 @@ func (s *Server) GenerateRoutes() (http.Handler, error) {
 
 	// Inference (Anthropic compatibility)
 	r.POST("/v1/messages", s.withInferenceRequestLogging("/v1/messages", middleware.AnthropicMessagesMiddleware(lookupThinking), s.ChatHandler)...)
+
+	// Ops console: the operator surface for the served APIs,
+	// guarded by opsConsoleMiddleware (loopback peers and admin
+	// keys only). See docs/ops-console.md.
+	s.registerOpsRoutes(r)
 
 	return r, nil
 }
@@ -2445,6 +2459,7 @@ func serve(ln net.Listener, protocol string) error {
 	s.modelCaches.Start(ctx)
 
 	slog.Info(fmt.Sprintf("Listening on %s (version %s)", ln.Addr(), version.Version))
+	s.logOpsStartupWarnings()
 	// The route handler is served explicitly on this bounded server, never
 	// registered on http.DefaultServeMux (decision D7): the global mux also
 	// carries net/http/pprof, which must not be exposed on this listener.

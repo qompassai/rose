@@ -2641,6 +2641,7 @@ func NewCLI() *cobra.Command {
 		identityKeyCmd,
 		fitCmd,
 		tuneCmd,
+		newOpsCmd(),
 		launch.LaunchCmd(checkServerHeartbeat, runInteractiveTUI),
 	)
 

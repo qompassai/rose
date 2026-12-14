@@ -65,6 +65,14 @@ type Scheduler struct {
 	expiredCh     chan *runnerRef
 	unloadedCh    chan any
 
+	// pendingMu guards pendingByModel, the enqueue timestamps of
+	// the requests waiting in pendingReqCh, keyed by scheduler
+	// model key. The channel cannot be inspected without draining
+	// it, so getRunner and processPending keep this shadow
+	// accounting for the ops console.
+	pendingMu      sync.Mutex
+	pendingByModel map[string]*pendingModelQueue
+
 	// loadedMu protects loaded and activeLoading
 	loadedMu sync.Mutex
 
@@ -97,6 +105,7 @@ func InitScheduler(ctx context.Context) *Scheduler {
 		expiredCh:       make(chan *runnerRef, maxQueue),
 		unloadedCh:      make(chan any, maxQueue),
 		loaded:          make(map[string]*runnerRef),
+		pendingByModel:  make(map[string]*pendingModelQueue),
 		newServerFn:     llm.NewLlamaServer,
 		getGpuFn:        discover.GPUDevices,
 		getSystemInfoFn: discover.GetSystemInfo,
@@ -213,6 +222,7 @@ func (s *Scheduler) getRunner(c context.Context, m *Model, opts api.Options, ses
 	} else {
 		select {
 		case s.pendingReqCh <- req:
+			s.notePendingEnqueue(req)
 		default:
 			req.errCh <- ErrMaxQueue
 		}
@@ -241,6 +251,7 @@ func (s *Scheduler) processPending(ctx context.Context) {
 			slog.Debug("shutting down scheduler pending loop")
 			return
 		case pending := <-s.pendingReqCh:
+			s.notePendingDequeue(pending)
 			// Block other requests until we get this pending request running
 			pending.schedAttempts++
 
@@ -1830,4 +1841,84 @@ func (s *Scheduler) loadedModels() []loadedModel {
 		models = append(models, lm)
 	}
 	return models
+}
+
+// ModelQueueStat is the ops console's view of one model's scheduler
+// queue: how many requests are waiting for a runner, and how long the
+// longest-waiting one has waited so far.
+type ModelQueueStat struct {
+	Model            string `json:"model"`
+	Pending          int    `json:"pending"`
+	OldestWaitMillis int64  `json:"oldest_wait_ms"`
+}
+
+// pendingModelQueue tracks enqueue times for one model's pending
+// requests, in arrival order.
+type pendingModelQueue struct {
+	name     string
+	enqueued []time.Time
+}
+
+// notePendingEnqueue records a request entering the pending queue.
+// Called from getRunner on a successful enqueue only: a request that
+// finds its runner already loaded never queues, and one refused with
+// ErrMaxQueue never entered.
+func (s *Scheduler) notePendingEnqueue(req *LlmRequest) {
+	if req == nil || req.model == nil {
+		return
+	}
+	key := schedulerModelKey(req.model)
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	if s.pendingByModel == nil {
+		s.pendingByModel = map[string]*pendingModelQueue{}
+	}
+	q, ok := s.pendingByModel[key]
+	if !ok {
+		q = &pendingModelQueue{}
+		s.pendingByModel[key] = q
+	}
+	q.name = req.model.Name
+	q.enqueued = append(q.enqueued, time.Now())
+}
+
+// notePendingDequeue records a request leaving the pending queue,
+// called from processPending on receive. The request may still be
+// dropped (its context was cancelled) or spend time loading; dequeue
+// ends the queue wait either way, because the scheduler has taken it.
+func (s *Scheduler) notePendingDequeue(req *LlmRequest) {
+	if req == nil || req.model == nil {
+		return
+	}
+	key := schedulerModelKey(req.model)
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	q, ok := s.pendingByModel[key]
+	if !ok || len(q.enqueued) == 0 {
+		return
+	}
+	q.enqueued = q.enqueued[1:]
+	if len(q.enqueued) == 0 {
+		delete(s.pendingByModel, key)
+	}
+}
+
+// QueueStats returns per-model pending counts and oldest waits at
+// now, sorted by model name so console output is deterministic.
+func (s *Scheduler) QueueStats(now time.Time) []ModelQueueStat {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	stats := make([]ModelQueueStat, 0, len(s.pendingByModel))
+	for _, q := range s.pendingByModel {
+		if len(q.enqueued) == 0 {
+			continue
+		}
+		stats = append(stats, ModelQueueStat{
+			Model:            q.name,
+			Pending:          len(q.enqueued),
+			OldestWaitMillis: now.Sub(q.enqueued[0]).Milliseconds(),
+		})
+	}
+	sort.Slice(stats, func(i, j int) bool { return stats[i].Model < stats[j].Model })
+	return stats
 }

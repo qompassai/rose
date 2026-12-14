@@ -278,6 +278,12 @@ var (
 	// server startup.
 	APIToken = String("ROSE_API_TOKEN")
 
+	// OpsKeysFile optionally overrides the ops API-key store path
+	// (default ~/.rose/ops_keys.json; see the server ops console).
+	// It is a path, not a secret: the store file is created 0600
+	// and holds only key digests.
+	OpsKeysFile = String("ROSE_OPS_KEYS_FILE")
+
 	// RegistryKey selects which key signs the registry token exchange
 	// (server.getAuthorizationToken): "" or "identity" (the default)
 	// uses the identity key ~/.rose/id_ed25519, exactly as before this
@@ -383,8 +389,9 @@ func AsMap() map[string]EnvVar {
 		// The value here is deliberately a set/unset flag, not the
 		// token: Values() is logged at startup and a secret must
 		// never reach the log.
-		"ROSE_API_TOKEN":    {"ROSE_API_TOKEN", APIToken() != "", "Require Authorization: Bearer <token> on /api/* and /v1/* requests (value never shown)"},
-		"ROSE_REGISTRY_KEY": {"ROSE_REGISTRY_KEY", RegistryKey(), "Key that signs registry token exchanges: \"identity\" (default) or \"registry\""},
+		"ROSE_API_TOKEN":     {"ROSE_API_TOKEN", APIToken() != "", "Require Authorization: Bearer <token> on /api/* and /v1/* requests (value never shown)"},
+		"ROSE_OPS_KEYS_FILE": {"ROSE_OPS_KEYS_FILE", OpsKeysFile(), "Path to the ops API-key store (default ~/.rose/ops_keys.json)"},
+		"ROSE_REGISTRY_KEY":  {"ROSE_REGISTRY_KEY", RegistryKey(), "Key that signs registry token exchanges: \"identity\" (default) or \"registry\""},
 
 		// Informational
 		"HTTP_PROXY":  {"HTTP_PROXY", String("HTTP_PROXY")(), "HTTP proxy"},
