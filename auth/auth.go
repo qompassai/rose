@@ -64,14 +64,14 @@ func checkSigningInput(ctx context.Context, data []byte) error {
 	return checkMessage(data)
 }
 
-// GetPublicKey returns the authorized-key encoding of ~/.rose/id_ed25519.
+// GetPublicKey returns the authorized-key encoding of the identity key (id_ed25519 in the XDG config home).
 // Non-Ed25519 keys and unsafe or malformed private-key files are rejected.
 func GetPublicKey() (string, error) {
 	return publicKeyFor(defaultPrivateKey)
 }
 
 // publicKeyFor returns the authorized-key encoding of the named key in
-// ~/.rose. Non-Ed25519 keys and unsafe or malformed private-key files
+// the XDG config home. Non-Ed25519 keys and unsafe or malformed private-key files
 // are rejected.
 func publicKeyFor(name string) (string, error) {
 	signer, err := loadSSHSignerNamed(name)

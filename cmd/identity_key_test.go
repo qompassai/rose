@@ -32,10 +32,10 @@ func TestIdentityKeyHandlerProvisions(t *testing.T) {
 	if err := IdentityKeyHandler(identityKeyTestCmd(t, false), nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(tmpDir, ".rose", "id_ed25519")); err != nil {
+	if _, err := os.Stat(filepath.Join(tmpDir, ".config", "rose", "id_ed25519")); err != nil {
 		t.Fatalf("identity private key not provisioned: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(tmpDir, ".rose", "id_ed25519.pub")); err != nil {
+	if _, err := os.Stat(filepath.Join(tmpDir, ".config", "rose", "id_ed25519.pub")); err != nil {
 		t.Fatalf("identity public key not provisioned: %v", err)
 	}
 
@@ -60,7 +60,7 @@ func TestIdentityKeyHandlerAdopt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	privBefore, err := os.ReadFile(filepath.Join(tmpDir, ".rose", "id_ed25519"))
+	privBefore, err := os.ReadFile(filepath.Join(tmpDir, ".config", "rose", "id_ed25519"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +68,7 @@ func TestIdentityKeyHandlerAdopt(t *testing.T) {
 	if err := IdentityKeyHandler(identityKeyTestCmd(t, true), nil); err != nil {
 		t.Fatal(err)
 	}
-	privAfter, err := os.ReadFile(filepath.Join(tmpDir, ".rose", "id_ed25519"))
+	privAfter, err := os.ReadFile(filepath.Join(tmpDir, ".config", "rose", "id_ed25519"))
 	if err != nil {
 		t.Fatal(err)
 	}

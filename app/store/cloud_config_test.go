@@ -56,7 +56,7 @@ func TestCloudDisabled(t *testing.T) {
 			t.Setenv("ROSE_NO_CLOUD", tt.envValue)
 
 			if tt.configContent != "" {
-				configDir := filepath.Join(tmpHome, ".rose")
+				configDir := filepath.Join(tmpHome, ".config", "rose")
 				if err := os.MkdirAll(configDir, 0o755); err != nil {
 					t.Fatalf("mkdir config dir: %v", err)
 				}
@@ -95,7 +95,7 @@ func TestSetCloudEnabled(t *testing.T) {
 	tmpHome := t.TempDir()
 	setTestHome(t, tmpHome)
 
-	configDir := filepath.Join(tmpHome, ".rose")
+	configDir := filepath.Join(tmpHome, ".config", "rose")
 	if err := os.MkdirAll(configDir, 0o755); err != nil {
 		t.Fatalf("mkdir config dir: %v", err)
 	}

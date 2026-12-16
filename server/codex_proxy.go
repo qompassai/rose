@@ -8,6 +8,7 @@ import (
 
 	"github.com/qompassai/rose/envconfig"
 	"github.com/qompassai/rose/internal/proxy"
+	"github.com/qompassai/rose/internal/xdg"
 )
 
 const (
@@ -15,6 +16,16 @@ const (
 	codexDesktopOpenAIURL   = "https://api.openai.com/v1"
 	codexDesktopLogFilename = "codex-proxy.log"
 )
+
+// codexActivityLogPath returns the Codex proxy activity log path in
+// the logs directory under Rose's XDG state home.
+func codexActivityLogPath(home string) string {
+	stateHome, err := xdg.StateHome()
+	if err != nil {
+		stateHome = filepath.Join(home, ".local", "state", "rose")
+	}
+	return filepath.Join(stateHome, "logs", codexDesktopLogFilename)
+}
 
 func newCodexDesktopProxy() (http.Handler, error) {
 	home, err := os.UserHomeDir()
@@ -28,7 +39,7 @@ func newCodexDesktopProxy() (http.Handler, error) {
 		ChatGPTURL:         codexDesktopChatGPTURL,
 		OpenAIURL:          codexDesktopOpenAIURL,
 		RoutingCatalogPath: filepath.Join(home, ".codex", proxy.CodexDesktopRoutingCatalogFilename),
-		ActivityLogPath:    filepath.Join(home, ".rose", "logs", codexDesktopLogFilename),
+		ActivityLogPath:    codexActivityLogPath(home),
 		Logger:             slog.Default(),
 	})
 }

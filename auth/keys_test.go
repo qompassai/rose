@@ -15,7 +15,7 @@ import (
 func TestKeyGenerationNoOverwriteAndPrivateModes(t *testing.T) {
 	home := testHome(t)
 	writeTestSSHKey(t, home)
-	classicalPath := filepath.Join(home, ".rose", defaultPrivateKey)
+	classicalPath := filepath.Join(home, ".config", "rose", defaultPrivateKey)
 	classicalBefore, err := os.ReadFile(classicalPath)
 	if err != nil {
 		t.Fatal(err)
@@ -26,7 +26,7 @@ func TestKeyGenerationNoOverwriteAndPrivateModes(t *testing.T) {
 	if err := GenerateKeys(); err != nil {
 		t.Fatal(err)
 	}
-	quantumPath := filepath.Join(home, ".rose", "quantum_keys", quantumKeyFile)
+	quantumPath := filepath.Join(home, ".config", "rose", "quantum_keys", quantumKeyFile)
 	before, err := os.ReadFile(quantumPath)
 	if err != nil {
 		t.Fatal(err)
@@ -71,10 +71,10 @@ func TestGenerateKeysFailsWithoutValidClassicalKey(t *testing.T) {
 	if err := GenerateKeys(); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("missing classical key should be an error: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(home, ".rose", "quantum_keys")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(home, ".config", "rose", "quantum_keys")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("quantum side effects occurred before classical validation: %v", err)
 	}
-	path := filepath.Join(home, ".rose", defaultPrivateKey)
+	path := filepath.Join(home, ".config", "rose", defaultPrivateKey)
 	if err := os.WriteFile(path, []byte("malformed"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestPrivateKeyFailuresAreNotIgnored(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			home := testHome(t)
 			writeTestSSHKey(t, home)
-			path := filepath.Join(home, ".rose", defaultPrivateKey)
+			path := filepath.Join(home, ".config", "rose", defaultPrivateKey)
 			switch name {
 			case "missing":
 				mustRemoveTestFile(t, path)
@@ -164,7 +164,7 @@ func TestQuantumKeyFailuresDoNotOverwrite(t *testing.T) {
 			if err := GenerateKeys(); err != nil {
 				t.Fatal(err)
 			}
-			path := filepath.Join(home, ".rose", "quantum_keys", quantumKeyFile)
+			path := filepath.Join(home, ".config", "rose", "quantum_keys", quantumKeyFile)
 			switch name {
 			case "malformed":
 				mustWriteTestFile(t, path, []byte("garbage"))
@@ -223,7 +223,7 @@ func TestQuantumKeyFailuresDoNotOverwrite(t *testing.T) {
 func TestLegacyKeyFilesAreNeverReinterpreted(t *testing.T) {
 	home := testHome(t)
 	writeTestSSHKey(t, home)
-	dir := filepath.Join(home, ".rose", "quantum_keys")
+	dir := filepath.Join(home, ".config", "rose", "quantum_keys")
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +250,7 @@ func TestUnsafeDirectoriesAreRejected(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			home := testHome(t)
 			writeTestSSHKey(t, home)
-			rose := filepath.Join(home, ".rose")
+			rose := filepath.Join(home, ".config", "rose")
 			dir := filepath.Join(rose, "quantum_keys")
 			switch name {
 			case "home-writable":
@@ -349,8 +349,8 @@ func TestReadOnlyPrivateKeyIsUsable(t *testing.T) {
 	if err := GenerateKeys(); err != nil {
 		t.Fatal(err)
 	}
-	mustChmodTestFile(t, filepath.Join(home, ".rose", defaultPrivateKey), 0o400)
-	mustChmodTestFile(t, filepath.Join(home, ".rose", "quantum_keys", quantumKeyFile), 0o400)
+	mustChmodTestFile(t, filepath.Join(home, ".config", "rose", defaultPrivateKey), 0o400)
+	mustChmodTestFile(t, filepath.Join(home, ".config", "rose", "quantum_keys", quantumKeyFile), 0o400)
 	if err := GenerateKeys(); err != nil {
 		t.Fatalf("valid read-only keys should be preserved and usable: %v", err)
 	}

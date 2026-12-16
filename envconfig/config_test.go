@@ -469,7 +469,7 @@ func TestNoCloud(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			home := t.TempDir()
 			if tt.configContent != "" {
-				configDir := filepath.Join(home, ".rose")
+				configDir := filepath.Join(home, ".config", "rose")
 				if err := os.MkdirAll(configDir, 0o755); err != nil {
 					t.Fatal(err)
 				}

@@ -14,6 +14,7 @@ import (
 
 	"github.com/qompassai/rose/cmd/internal/fileutil"
 	"github.com/qompassai/rose/internal/onboarding"
+	"github.com/qompassai/rose/internal/xdg"
 )
 
 type integration struct {
@@ -81,22 +82,22 @@ func completeWelcomeInConfig() error {
 }
 
 func configPath() (string, error) {
-	home, err := os.UserHomeDir()
+	configHome, err := xdg.ConfigHome()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(home, ".rose", "config.json"), nil
+	return filepath.Join(configHome, "config.json"), nil
 }
 
 func legacyConfigPath() (string, error) {
-	home, err := os.UserHomeDir()
+	configHome, err := xdg.ConfigHome()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(home, ".rose", "config", "config.json"), nil
+	return filepath.Join(configHome, "config", "config.json"), nil
 }
 
-// migrateConfig moves the config from the legacy path to ~/.rose/config.json
+// migrateConfig moves the config from the legacy nested path to config.json in the XDG config home
 func migrateConfig() (bool, error) {
 	oldPath, err := legacyConfigPath()
 	if err != nil {

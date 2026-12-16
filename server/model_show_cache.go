@@ -25,7 +25,7 @@ Requests with System or Options overlays bypass the cache because those overlays
 mutate the effective show response.
 
 The cache is process-local. Local show responses are populated on demand.
-No show responses are written to or read from ~/.rose/cache/show. That keeps
+No show responses are written to or read from a show/ directory in the cache home. That keeps
 cache lifetime tied to the server process and avoids snapshot freshness and
 invalidation cases for this iteration.
 */

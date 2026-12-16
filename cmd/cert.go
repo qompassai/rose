@@ -35,7 +35,7 @@ func (o *certOptions) store() (*certhelper.Store, error) {
 // newCertCmd builds `rose cert` — the certificate helper for the
 // hybrid-TLS transport (security-port decision D5). It provisions a
 // local CA and the server/client identities the ROSE_TLS_* settings
-// name, under ~/.rose/tls by default. It never starts a server and
+// name, under tls/ in the XDG config home by default. It never starts a server and
 // never modifies an existing identity: re-issue requires the operator
 // to remove the old files, and CA replacement goes through rotate-ca.
 func newCertCmd() *cobra.Command {
@@ -45,7 +45,7 @@ func newCertCmd() *cobra.Command {
 		Short: "Provision TLS certificates for Rose's hybrid-TLS transport",
 		Args:  cobra.ExactArgs(0),
 	}
-	root.PersistentFlags().StringVar(&opts.dir, "dir", "", "Certificate store directory (default ~/.rose/tls)")
+	root.PersistentFlags().StringVar(&opts.dir, "dir", "", "Certificate store directory (default tls/ in the XDG config home)")
 
 	var caName string
 	var caDays int

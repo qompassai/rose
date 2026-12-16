@@ -318,6 +318,8 @@ func setLaunchTestHome(t *testing.T, dir string) {
 	t.Setenv("HOME", dir)
 	t.Setenv("TMPDIR", dir)
 	t.Setenv("USERPROFILE", dir)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("XDG_STATE_HOME", "")
 }
 
 func writeFakeBinary(t *testing.T, dir, name string) {

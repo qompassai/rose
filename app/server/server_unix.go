@@ -13,11 +13,21 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"github.com/qompassai/rose/internal/xdg"
 )
 
 var (
-	pidFile       = filepath.Join(os.Getenv("HOME"), "Library", "Application Support", "Rose", "rose.pid")
-	serverLogPath = filepath.Join(os.Getenv("HOME"), ".rose", "logs", "server.log")
+	pidFile = filepath.Join(os.Getenv("HOME"), "Library", "Application Support", "Rose", "rose.pid")
+	// serverLogPath is the serve log in the logs directory under
+	// Rose's XDG state home.
+	serverLogPath = func() string {
+		stateHome, err := xdg.StateHome()
+		if err != nil {
+			stateHome = filepath.Join(os.Getenv("HOME"), ".local", "state", "rose")
+		}
+		return filepath.Join(stateHome, "logs", "server.log")
+	}()
 )
 
 func commandContext(ctx context.Context, name string, arg ...string) *exec.Cmd {

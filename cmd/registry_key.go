@@ -9,9 +9,9 @@ import (
 )
 
 // RegistryKeyHandler provisions the dedicated registry keypair
-// (~/.rose/registry_ed25519) used by the registry token exchange when
+// (registry_ed25519 in the XDG config home) used by the registry token exchange when
 // ROSE_REGISTRY_KEY=registry. It prints the public key only; the private
-// key never leaves ~/.rose. Provisioning is explicit — the serve path
+// key never leaves the XDG config home. Provisioning is explicit — the serve path
 // never generates this key.
 func RegistryKeyHandler(cmd *cobra.Command, args []string) error {
 	publicKey, err := auth.ProvisionRegistryKeypair()
@@ -19,7 +19,7 @@ func RegistryKeyHandler(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	fmt.Println("Registry key provisioned at ~/.rose/registry_ed25519 (private key not shown).")
+	fmt.Println("Registry key provisioned at registry_ed25519 in the XDG config home (private key not shown).")
 	fmt.Println()
 	fmt.Println("Registry public key:")
 	fmt.Println()

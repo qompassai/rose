@@ -10,6 +10,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
+
+	"github.com/qompassai/rose/internal/xdg"
 )
 
 const (
@@ -22,7 +25,7 @@ const (
 // keyPath validates identifiers before constructing paths. Legacy OQS filenames
 // are deliberately not consulted, even when a new ML-DSA key is absent.
 func keyPath(keyType, algorithm string) (string, error) {
-	home, err := os.UserHomeDir()
+	home, err := xdg.ConfigHome()
 	if err != nil {
 		return "", err
 	}
@@ -31,12 +34,12 @@ func keyPath(keyType, algorithm string) (string, error) {
 		if algorithm != "" {
 			return "", fmt.Errorf("%w: SSH %q", ErrUnsupportedAlgorithm, algorithm)
 		}
-		return filepath.Join(home, ".rose", defaultPrivateKey), nil
+		return filepath.Join(home, defaultPrivateKey), nil
 	case "quantum":
 		if err := checkQuantumAlgorithm(algorithm); err != nil {
 			return "", err
 		}
-		dir := filepath.Join(home, ".rose", "quantum_keys")
+		dir := filepath.Join(home, "quantum_keys")
 		if algorithm == "" {
 			return dir, nil
 		}
@@ -50,7 +53,7 @@ func legacyKeyPath() (string, error) {
 	return keyPath("ssh", "")
 }
 
-// checkDirectory permits the CLI's existing 0755 .rose directory, but never
+// checkDirectory permits the CLI's existing 0755 key directory, but never
 // group/other writable directories. The quantum directory must be private.
 func checkDirectory(info os.FileInfo, private bool) error {
 	if !info.IsDir() {
@@ -95,28 +98,63 @@ func openChildRoot(parent *os.Root, name string, private bool) (*os.Root, error)
 	return child, nil
 }
 
+// openRoseRoot opens Rose's key directory — the XDG config home —
+// as a rooted filesystem. Traversal starts at the user's home (or,
+// when an absolute XDG_CONFIG_HOME points elsewhere, at the config
+// home's parent) and descends component by component through
+// openChildRoot, so a symlinked or group/other-writable directory at
+// any level — home, intermediate, or the key directory itself — is
+// rejected exactly as the former ~/.rose root rejected it.
 func openRoseRoot() (*os.Root, error) {
 	switch runtime.GOOS {
 	case "windows", "plan9", "js", "wasip1":
 		return nil, errors.New("private key storage requires POSIX permissions and rooted filesystem operations; native Windows ACL validation is not implemented (use WSL)")
 	}
+	configHome, err := xdg.ConfigHome()
+	if err != nil {
+		return nil, err
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, err
 	}
-	homeRoot, err := os.OpenRoot(home)
-	if err != nil {
-		return nil, fmt.Errorf("open home directory: %w", err)
+	if rel, err := filepath.Rel(home, configHome); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		root, err := os.OpenRoot(home)
+		if err != nil {
+			return nil, fmt.Errorf("open home directory: %w", err)
+		}
+		info, err := root.Stat(".")
+		if err != nil {
+			root.Close()
+			return nil, err
+		}
+		if err := checkDirectory(info, false); err != nil {
+			root.Close()
+			return nil, fmt.Errorf("home directory: %w", err)
+		}
+		for _, component := range strings.Split(rel, string(filepath.Separator)) {
+			child, err := openChildRoot(root, component, false)
+			root.Close()
+			if err != nil {
+				return nil, fmt.Errorf("open Rose key directory: %w", err)
+			}
+			root = child
+		}
+		return root, nil
 	}
-	defer homeRoot.Close()
-	info, err := homeRoot.Stat(".")
+	parentRoot, err := os.OpenRoot(filepath.Dir(configHome))
+	if err != nil {
+		return nil, fmt.Errorf("open Rose key directory parent: %w", err)
+	}
+	defer parentRoot.Close()
+	info, err := parentRoot.Stat(".")
 	if err != nil {
 		return nil, err
 	}
 	if err := checkDirectory(info, false); err != nil {
-		return nil, fmt.Errorf("home directory: %w", err)
+		return nil, fmt.Errorf("Rose key directory parent: %w", err)
 	}
-	root, err := openChildRoot(homeRoot, ".rose", false)
+	root, err := openChildRoot(parentRoot, filepath.Base(configHome), false)
 	if err != nil {
 		return nil, fmt.Errorf("open Rose key directory: %w", err)
 	}
@@ -272,7 +310,7 @@ func writePrivateFile(root *os.Root, name string, encoded []byte) (err error) {
 
 // GenerateQuantumKeys provisions ML-DSA-87, or validates and preserves an
 // existing key. It never overwrites keys or imports legacy OQS files.
-// The existing ~/.rose directory must have safe permissions.
+// The existing key directory (the XDG config home) must have safe permissions.
 func GenerateQuantumKeys() error {
 	return generateQuantumKeypair(AlgMLDSA87)
 }
@@ -325,7 +363,7 @@ func IsKeyGenerated() bool {
 // provisioning ML-DSA. Missing or malformed classical keys are errors, not success.
 func GenerateKeys() error {
 	if _, err := loadSSHSigner(); err != nil {
-		return fmt.Errorf("provision a valid ~/.rose/id_ed25519 first: %w", err)
+		return fmt.Errorf("provision a valid identity key (id_ed25519 in the XDG config home) first: %w", err)
 	}
 	if err := GenerateQuantumKeys(); err != nil {
 		return err

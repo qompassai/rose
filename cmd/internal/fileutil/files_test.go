@@ -52,7 +52,7 @@ func TestWriteWithBackup(t *testing.T) {
 		t.Setenv("HOME", home)
 		t.Setenv("USERPROFILE", home)
 
-		want := filepath.Join(home, ".rose", "backup")
+		want := filepath.Join(home, ".local", "share", "rose", "backup")
 		if got := BackupDir(); got != want {
 			t.Fatalf("BackupDir() = %q, want %q", got, want)
 		}

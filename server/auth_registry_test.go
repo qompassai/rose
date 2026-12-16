@@ -22,13 +22,14 @@ import (
 	"github.com/qompassai/rose/auth"
 )
 
-// registryTestHome installs a scratch HOME with a .rose directory and
+// registryTestHome installs a scratch HOME with a config directory and
 // returns the home path. Key files are added by the helpers below.
 func registryTestHome(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	if err := os.Mkdir(filepath.Join(home, ".rose"), 0o755); err != nil {
+	t.Setenv("XDG_CONFIG_HOME", "")
+	if err := os.MkdirAll(filepath.Join(home, ".config", "rose"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return home
@@ -44,7 +45,7 @@ func writeRegistryTestKey(t *testing.T, home, name string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(home, ".rose", name), pem.EncodeToMemory(block), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(home, ".config", "rose", name), pem.EncodeToMemory(block), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	sshPub, err := ssh.NewPublicKey(pub)

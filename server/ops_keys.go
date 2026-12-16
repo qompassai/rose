@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/qompassai/rose/envconfig"
+	"github.com/qompassai/rose/internal/xdg"
 )
 
 // Ops API keys.
@@ -141,16 +142,16 @@ func opsKeyStoreFor(path string) *opsKeyStore {
 }
 
 // opsKeysFilePath resolves the store path: ROSE_OPS_KEYS_FILE when set,
-// else ~/.rose/ops_keys.json, beside the identity key.
+// else ops_keys.json in the XDG config home, beside the identity key.
 func opsKeysFilePath() (string, error) {
 	if p := envconfig.OpsKeysFile(); p != "" {
 		return p, nil
 	}
-	home, err := os.UserHomeDir()
+	configHome, err := xdg.ConfigHome()
 	if err != nil {
 		return "", fmt.Errorf("resolve ops keys file path: %w", err)
 	}
-	return filepath.Join(home, ".rose", "ops_keys.json"), nil
+	return filepath.Join(configHome, "ops_keys.json"), nil
 }
 
 func defaultOpsKeyStore() (*opsKeyStore, error) {

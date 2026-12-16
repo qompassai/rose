@@ -2,7 +2,7 @@
 // server/client identities that Rose's hybrid-TLS transport consumes
 // through the ROSE_TLS_* file settings.
 //
-// The store is a directory (default ~/.rose/tls) holding one CA, one
+// The store is a directory (default tls/ in the XDG config home) holding one CA, one
 // server identity, and any number of named client identities. Private
 // keys are single unencrypted PKCS#8 PEM files with mode 0600 in
 // owner-only directories; identity certificate files carry the leaf
@@ -32,6 +32,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/qompassai/rose/internal/xdg"
 )
 
 // Bounds for every operator-controlled input. Work in this package is
@@ -92,13 +94,13 @@ type Store struct {
 	dir string
 }
 
-// DefaultDir returns ~/.rose/tls under the user's home directory.
+// DefaultDir returns the tls directory under Rose's XDG config home.
 func DefaultDir() (string, error) {
-	home, err := os.UserHomeDir()
+	configHome, err := xdg.ConfigHome()
 	if err != nil {
-		return "", fmt.Errorf("locate home directory: %w", err)
+		return "", fmt.Errorf("locate config home: %w", err)
 	}
-	return filepath.Join(home, ".rose", "tls"), nil
+	return filepath.Join(configHome, "tls"), nil
 }
 
 // NewStore validates dir as the store directory. The directory does not

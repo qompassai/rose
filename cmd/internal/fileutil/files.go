@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/qompassai/rose/internal/xdg"
 )
 
 // Keep a bounded number of backups per file so config backups do not grow
@@ -45,8 +47,8 @@ func copyFile(src, dst string) error {
 
 // BackupDir returns the shared backup root used before overwriting files.
 func BackupDir() string {
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		return filepath.Join(home, ".rose", "backup")
+	if dataHome, err := xdg.DataHome(); err == nil {
+		return filepath.Join(dataHome, "backup")
 	}
 	return filepath.Join(os.TempDir(), "rose-backup")
 }

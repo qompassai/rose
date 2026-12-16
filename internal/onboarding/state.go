@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/qompassai/rose/internal/xdg"
 )
 
 const CurrentVersion = 1
 
-// State uses ~/.rose by default. Dir isolates custom app stores and tests.
+// State uses the XDG state home by default. Dir isolates custom app stores and tests.
 type State struct {
 	Dir string
 }
@@ -19,11 +21,11 @@ type State struct {
 func (s State) path() (string, error) {
 	dir := s.Dir
 	if dir == "" {
-		home, err := os.UserHomeDir()
+		stateHome, err := xdg.StateHome()
 		if err != nil {
 			return "", err
 		}
-		dir = filepath.Join(home, ".rose")
+		dir = stateHome
 	}
 	return filepath.Join(dir, fmt.Sprintf("onboarding-v%d.completed", CurrentVersion)), nil
 }

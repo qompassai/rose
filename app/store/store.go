@@ -17,7 +17,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/qompassai/rose/app/types/not"
+	"github.com/qompassai/rose/envconfig"
 	"github.com/qompassai/rose/internal/onboarding"
+	"github.com/qompassai/rose/internal/xdg"
 )
 
 type File struct {
@@ -208,7 +210,11 @@ var legacyConfigPath = func() string {
 	case "darwin":
 		return filepath.Join(os.Getenv("HOME"), "Library", "Application Support", "Rose", "config.json")
 	default:
-		return filepath.Join(os.Getenv("HOME"), ".rose", "config.json")
+		configHome, err := xdg.ConfigHome()
+		if err != nil {
+			return filepath.Join(os.Getenv("HOME"), ".config", "rose", "config.json")
+		}
+		return filepath.Join(configHome, "config.json")
 	}
 }()
 
@@ -398,17 +404,10 @@ func (s *Store) Settings() (Settings, error) {
 		return Settings{}, fmt.Errorf("load shared onboarding state: %w", err)
 	}
 
-	// Set default models directory if not set
+	// Set default models directory if not set: envconfig.Models
+	// resolves ROSE_MODELS first, then the XDG data home.
 	if settings.Models == "" {
-		dir := os.Getenv("ROSE_MODELS")
-		if dir != "" {
-			settings.Models = dir
-		} else {
-			home, err := os.UserHomeDir()
-			if err == nil {
-				settings.Models = filepath.Join(home, ".rose", "models")
-			}
-		}
+		settings.Models = envconfig.Models()
 	}
 
 	if settings.LastHomeView == "" {

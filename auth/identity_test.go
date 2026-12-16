@@ -16,7 +16,7 @@ import (
 func writeTestIdentityPair(t *testing.T, home string) (ed25519.PrivateKey, string) {
 	t.Helper()
 	priv, pub := writeTestSSHKey(t, home)
-	path := filepath.Join(home, ".rose", identityPublicKey)
+	path := filepath.Join(home, ".config", "rose", identityPublicKey)
 	if err := os.WriteFile(path, []byte(pub+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +44,7 @@ func TestIdentityNotProvisionedFailsClosed(t *testing.T) {
 }
 
 func TestIdentityNotProvisionedWithoutRoseDir(t *testing.T) {
-	// A fresh home has no .rose directory at all: the not-provisioned
+	// A fresh home has no config directory at all: the not-provisioned
 	// state must still report by name, not as a raw directory error.
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -74,21 +74,21 @@ func TestProvisionIdentityKeypairCreatesPair(t *testing.T) {
 		t.Fatalf("provisioned public key = %q, want an ssh-ed25519 authorized key", public)
 	}
 
-	privInfo, err := os.Stat(filepath.Join(home, ".rose", identityPrivateKey))
+	privInfo, err := os.Stat(filepath.Join(home, ".config", "rose", identityPrivateKey))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if perm := privInfo.Mode().Perm(); perm != 0o600 {
 		t.Fatalf("identity private key permissions = %04o, want 0600", perm)
 	}
-	pubBytes, err := os.ReadFile(filepath.Join(home, ".rose", identityPublicKey))
+	pubBytes, err := os.ReadFile(filepath.Join(home, ".config", "rose", identityPublicKey))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.TrimSpace(string(pubBytes)) != public {
 		t.Fatalf("identity .pub file = %q, want %q", pubBytes, public)
 	}
-	pubInfo, err := os.Stat(filepath.Join(home, ".rose", identityPublicKey))
+	pubInfo, err := os.Stat(filepath.Join(home, ".config", "rose", identityPublicKey))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,11 +118,11 @@ func TestProvisionIdentityKeypairRefusesOverwrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	privBefore, err := os.ReadFile(filepath.Join(home, ".rose", identityPrivateKey))
+	privBefore, err := os.ReadFile(filepath.Join(home, ".config", "rose", identityPrivateKey))
 	if err != nil {
 		t.Fatal(err)
 	}
-	pubBefore, err := os.ReadFile(filepath.Join(home, ".rose", identityPublicKey))
+	pubBefore, err := os.ReadFile(filepath.Join(home, ".config", "rose", identityPublicKey))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,11 +135,11 @@ func TestProvisionIdentityKeypairRefusesOverwrite(t *testing.T) {
 		t.Fatalf("second provisioning returned public key %q alongside its refusal", again)
 	}
 
-	privAfter, err := os.ReadFile(filepath.Join(home, ".rose", identityPrivateKey))
+	privAfter, err := os.ReadFile(filepath.Join(home, ".config", "rose", identityPrivateKey))
 	if err != nil {
 		t.Fatal(err)
 	}
-	pubAfter, err := os.ReadFile(filepath.Join(home, ".rose", identityPublicKey))
+	pubAfter, err := os.ReadFile(filepath.Join(home, ".config", "rose", identityPublicKey))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,20 +157,20 @@ func TestProvisionIdentityKeypairRefusesPartialPair(t *testing.T) {
 
 	// A lone .pub half (e.g. left by an interrupted earlier attempt) is
 	// still a refusal, not a silent completion.
-	stray := filepath.Join(home, ".rose", identityPublicKey)
+	stray := filepath.Join(home, ".config", "rose", identityPublicKey)
 	if err := os.WriteFile(stray, []byte("ssh-ed25519 AAAA stray\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ProvisionIdentityKeypair(); err == nil {
 		t.Fatal("provisioning succeeded over a stray identity .pub, want refusal")
 	}
-	if _, err := os.Stat(filepath.Join(home, ".rose", identityPrivateKey)); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(home, ".config", "rose", identityPrivateKey)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("refused provisioning wrote a private half: %v", err)
 	}
 }
 
 func TestProvisionIdentityKeypairCreatesRoseDir(t *testing.T) {
-	// A fresh home has no .rose directory: provisioning must create it
+	// A fresh home has no config directory: provisioning must create it
 	// rather than depend on the serve path having run first.
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -182,9 +182,9 @@ func TestProvisionIdentityKeypairCreatesRoseDir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	info, err := os.Stat(filepath.Join(home, ".rose"))
+	info, err := os.Stat(filepath.Join(home, ".config", "rose"))
 	if err != nil || !info.IsDir() {
-		t.Fatalf(".rose directory not created: %v", err)
+		t.Fatalf("config directory not created: %v", err)
 	}
 	got, err := GetPublicKey()
 	if err != nil || got != public {
@@ -196,11 +196,11 @@ func TestAdoptIdentityKeypairAdoptsExistingPair(t *testing.T) {
 	home := testHome(t)
 	_, pub := writeTestIdentityPair(t, home)
 
-	privBefore, err := os.ReadFile(filepath.Join(home, ".rose", identityPrivateKey))
+	privBefore, err := os.ReadFile(filepath.Join(home, ".config", "rose", identityPrivateKey))
 	if err != nil {
 		t.Fatal(err)
 	}
-	pubBefore, err := os.ReadFile(filepath.Join(home, ".rose", identityPublicKey))
+	pubBefore, err := os.ReadFile(filepath.Join(home, ".config", "rose", identityPublicKey))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,11 +223,11 @@ func TestAdoptIdentityKeypairAdoptsExistingPair(t *testing.T) {
 		t.Fatalf("adopted fingerprint = %q, want a SHA256 fingerprint", fingerprint)
 	}
 
-	privAfter, err := os.ReadFile(filepath.Join(home, ".rose", identityPrivateKey))
+	privAfter, err := os.ReadFile(filepath.Join(home, ".config", "rose", identityPrivateKey))
 	if err != nil {
 		t.Fatal(err)
 	}
-	pubAfter, err := os.ReadFile(filepath.Join(home, ".rose", identityPublicKey))
+	pubAfter, err := os.ReadFile(filepath.Join(home, ".config", "rose", identityPublicKey))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,7 +263,7 @@ func TestAdoptIdentityKeypairRejectsMismatchedPub(t *testing.T) {
 	writeTestIdentityPair(t, home)
 	_, otherPub := testSSHKey(t)
 
-	stray := filepath.Join(home, ".rose", identityPublicKey)
+	stray := filepath.Join(home, ".config", "rose", identityPublicKey)
 	if err := os.WriteFile(stray, []byte(otherPub+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -275,7 +275,7 @@ func TestAdoptIdentityKeypairRejectsMismatchedPub(t *testing.T) {
 func TestAdoptIdentityKeypairRejectsMalformedPrivate(t *testing.T) {
 	home := testHome(t)
 
-	path := filepath.Join(home, ".rose", identityPrivateKey)
+	path := filepath.Join(home, ".config", "rose", identityPrivateKey)
 	if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "OPENSSH PRIVATE KEY", Bytes: []byte("not a key")}), 0o600); err != nil {
 		t.Fatal(err)
 	}

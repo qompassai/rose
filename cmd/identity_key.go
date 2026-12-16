@@ -9,9 +9,9 @@ import (
 )
 
 // IdentityKeyHandler provisions the identity keypair
-// (~/.rose/id_ed25519) backing identity signing, or — with --adopt —
+// (id_ed25519 in the XDG config home) backing identity signing, or — with --adopt —
 // ratifies an existing keypair in place as the provisioned identity.
-// It prints the public key only; the private key never leaves ~/.rose.
+// It prints the public key only; the private key never leaves the XDG config home.
 // Provisioning is explicit — the serve path never generates this key.
 func IdentityKeyHandler(cmd *cobra.Command, args []string) error {
 	adopt, err := cmd.Flags().GetBool("adopt")
@@ -25,7 +25,7 @@ func IdentityKeyHandler(cmd *cobra.Command, args []string) error {
 			return err
 		}
 
-		fmt.Println("Identity key adopted at ~/.rose/id_ed25519 (both files unchanged).")
+		fmt.Println("Identity key adopted at id_ed25519 in the XDG config home (both files unchanged).")
 		fmt.Println()
 		fmt.Println("Identity public key:")
 		fmt.Println()
@@ -42,7 +42,7 @@ func IdentityKeyHandler(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	fmt.Println("Identity key provisioned at ~/.rose/id_ed25519 (private key not shown).")
+	fmt.Println("Identity key provisioned at id_ed25519 in the XDG config home (private key not shown).")
 	fmt.Println()
 	fmt.Println("Identity public key:")
 	fmt.Println()
@@ -51,6 +51,6 @@ func IdentityKeyHandler(cmd *cobra.Command, args []string) error {
 	fmt.Println("This key is Rose's local identity credential: the serve path")
 	fmt.Println("uses it for identity-dependent operations and never generates")
 	fmt.Println("it implicitly. Nothing is connected or registered anywhere by")
-	fmt.Println("this act; keep the private key in ~/.rose.")
+	fmt.Println("this act; keep the private key in the XDG config home.")
 	return nil
 }

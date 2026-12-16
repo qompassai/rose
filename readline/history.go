@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/emirpasic/gods/v2/lists/arraylist"
+
+	"github.com/qompassai/rose/internal/xdg"
 )
 
 type History struct {
@@ -38,12 +40,12 @@ func NewHistory() (*History, error) {
 }
 
 func (h *History) Init() error {
-	home, err := os.UserHomeDir()
+	stateHome, err := xdg.StateHome()
 	if err != nil {
 		return err
 	}
 
-	path := filepath.Join(home, ".rose", "history")
+	path := filepath.Join(stateHome, "history")
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}

@@ -20,7 +20,7 @@ func writeTestRegistryKey(t *testing.T, home string) (ed25519.PrivateKey, string
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(home, ".rose", registryPrivateKey)
+	path := filepath.Join(home, ".config", "rose", registryPrivateKey)
 	if err := os.WriteFile(path, pem.EncodeToMemory(block), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -87,21 +87,21 @@ func TestProvisionRegistryKeypairCreatesPair(t *testing.T) {
 		t.Fatalf("provisioned public key = %q, want an ssh-ed25519 authorized key", public)
 	}
 
-	privInfo, err := os.Stat(filepath.Join(home, ".rose", registryPrivateKey))
+	privInfo, err := os.Stat(filepath.Join(home, ".config", "rose", registryPrivateKey))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if perm := privInfo.Mode().Perm(); perm != 0o600 {
 		t.Fatalf("registry private key permissions = %04o, want 0600", perm)
 	}
-	pubBytes, err := os.ReadFile(filepath.Join(home, ".rose", registryPublicKey))
+	pubBytes, err := os.ReadFile(filepath.Join(home, ".config", "rose", registryPublicKey))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.TrimSpace(string(pubBytes)) != public {
 		t.Fatalf("registry .pub file = %q, want %q", pubBytes, public)
 	}
-	pubInfo, err := os.Stat(filepath.Join(home, ".rose", registryPublicKey))
+	pubInfo, err := os.Stat(filepath.Join(home, ".config", "rose", registryPublicKey))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,11 +131,11 @@ func TestProvisionRegistryKeypairRefusesOverwrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	privBefore, err := os.ReadFile(filepath.Join(home, ".rose", registryPrivateKey))
+	privBefore, err := os.ReadFile(filepath.Join(home, ".config", "rose", registryPrivateKey))
 	if err != nil {
 		t.Fatal(err)
 	}
-	pubBefore, err := os.ReadFile(filepath.Join(home, ".rose", registryPublicKey))
+	pubBefore, err := os.ReadFile(filepath.Join(home, ".config", "rose", registryPublicKey))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,11 +148,11 @@ func TestProvisionRegistryKeypairRefusesOverwrite(t *testing.T) {
 		t.Fatalf("second provisioning returned public key %q alongside its refusal", again)
 	}
 
-	privAfter, err := os.ReadFile(filepath.Join(home, ".rose", registryPrivateKey))
+	privAfter, err := os.ReadFile(filepath.Join(home, ".config", "rose", registryPrivateKey))
 	if err != nil {
 		t.Fatal(err)
 	}
-	pubAfter, err := os.ReadFile(filepath.Join(home, ".rose", registryPublicKey))
+	pubAfter, err := os.ReadFile(filepath.Join(home, ".config", "rose", registryPublicKey))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,20 +170,20 @@ func TestProvisionRegistryKeypairRefusesPartialPair(t *testing.T) {
 
 	// A lone .pub half (e.g. left by an interrupted earlier attempt) is
 	// still a refusal, not a silent completion.
-	stray := filepath.Join(home, ".rose", registryPublicKey)
+	stray := filepath.Join(home, ".config", "rose", registryPublicKey)
 	if err := os.WriteFile(stray, []byte("ssh-ed25519 AAAA stray\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ProvisionRegistryKeypair(); err == nil {
 		t.Fatal("provisioning succeeded over a stray registry .pub, want refusal")
 	}
-	if _, err := os.Stat(filepath.Join(home, ".rose", registryPrivateKey)); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(home, ".config", "rose", registryPrivateKey)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("refused provisioning wrote a private half: %v", err)
 	}
 }
 
 func TestProvisionRegistryKeypairCreatesRoseDir(t *testing.T) {
-	// A fresh home has no .rose directory: provisioning must create it
+	// A fresh home has no config directory: provisioning must create it
 	// rather than depend on the serve path having run first.
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -195,9 +195,9 @@ func TestProvisionRegistryKeypairCreatesRoseDir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	info, err := os.Stat(filepath.Join(home, ".rose"))
+	info, err := os.Stat(filepath.Join(home, ".config", "rose"))
 	if err != nil || !info.IsDir() {
-		t.Fatalf(".rose directory not created: %v", err)
+		t.Fatalf("config directory not created: %v", err)
 	}
 	got, err := GetRegistryPublicKey()
 	if err != nil || got != public {

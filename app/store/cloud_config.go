@@ -19,7 +19,7 @@ type serverConfig struct {
 }
 
 // CloudDisabled returns whether cloud features should be disabled.
-// The source of truth is: ROSE_NO_CLOUD OR ~/.rose/server.json:disable_ollama_cloud.
+// The source of truth is: ROSE_NO_CLOUD OR server.json:disable_ollama_cloud in the XDG config home.
 func (s *Store) CloudDisabled() (bool, error) {
 	disabled, _, err := s.CloudStatus()
 	return disabled, err
@@ -41,7 +41,7 @@ func (s *Store) CloudStatus() (bool, string, error) {
 	return envDisabled || configDisabled, cloudStatusSource(envDisabled, configDisabled), nil
 }
 
-// SetCloudEnabled writes the cloud setting to ~/.rose/server.json.
+// SetCloudEnabled writes the cloud setting to server.json in the XDG config home.
 func (s *Store) SetCloudEnabled(enabled bool) error {
 	if err := s.ensureDB(); err != nil {
 		return err
@@ -107,11 +107,11 @@ func readServerConfigCloudDisabled() (bool, error) {
 }
 
 func serverConfigPath() (string, error) {
-	home, err := os.UserHomeDir()
+	path, err := envconfig.ServerConfigPath()
 	if err != nil {
 		return "", fmt.Errorf("resolve home directory: %w", err)
 	}
-	return filepath.Join(home, ".rose", serverConfigFilename), nil
+	return path, nil
 }
 
 func cloudStatusSource(envDisabled bool, configDisabled bool) string {

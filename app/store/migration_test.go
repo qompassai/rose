@@ -168,7 +168,7 @@ func TestCloudMigrationFromAirplaneMode(t *testing.T) {
 		t.Fatal("expected cloud to be disabled after migrating airplane_mode=true")
 	}
 
-	configPath := filepath.Join(tmpHome, ".rose", serverConfigFilename)
+	configPath := filepath.Join(tmpHome, ".config", "rose", serverConfigFilename)
 	data, err := os.ReadFile(configPath)
 	if err != nil {
 		t.Fatalf("failed to read migrated server config: %v", err)

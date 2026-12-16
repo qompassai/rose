@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/qompassai/rose/internal/transport"
+	"github.com/qompassai/rose/internal/xdg"
 )
 
 // Host returns the scheme and host. Host can be configured via the ROSE_HOST environment variable.
@@ -133,16 +134,12 @@ func Models() string {
 		return s
 	}
 
-	if dataHome := Var("XDG_DATA_HOME"); dataHome != "" {
-		return filepath.Join(dataHome, "rose", "models")
-	}
-
-	home, err := os.UserHomeDir()
+	dataHome, err := xdg.DataHome()
 	if err != nil {
 		panic(err)
 	}
 
-	return filepath.Join(home, ".local", "share", "rose", "models")
+	return filepath.Join(dataHome, "models")
 }
 
 // KeepAlive returns the duration that models stay loaded in memory. KeepAlive can be configured via the ROSE_KEEP_ALIVE environment variable.
@@ -279,16 +276,16 @@ var (
 	APIToken = String("ROSE_API_TOKEN")
 
 	// OpsKeysFile optionally overrides the ops API-key store path
-	// (default ~/.rose/ops_keys.json; see the server ops console).
+	// (default ops_keys.json in the XDG config home; see the server ops console).
 	// It is a path, not a secret: the store file is created 0600
 	// and holds only key digests.
 	OpsKeysFile = String("ROSE_OPS_KEYS_FILE")
 
 	// RegistryKey selects which key signs the registry token exchange
 	// (server.getAuthorizationToken): "" or "identity" (the default)
-	// uses the identity key ~/.rose/id_ed25519, exactly as before this
+	// uses the identity key id_ed25519 in the XDG config home, exactly as before this
 	// switch existed; "registry" uses the dedicated registry key
-	// ~/.rose/registry_ed25519 (see auth.SignRegistry). Any other value
+	// registry_ed25519 in the XDG config home (see auth.SignRegistry). Any other value
 	// is a configuration error at the exchange, never a silent fallback.
 	// The value is a selector, not a secret.
 	RegistryKey = String("ROSE_REGISTRY_KEY")
@@ -390,7 +387,7 @@ func AsMap() map[string]EnvVar {
 		// token: Values() is logged at startup and a secret must
 		// never reach the log.
 		"ROSE_API_TOKEN":     {"ROSE_API_TOKEN", APIToken() != "", "Require Authorization: Bearer <token> on /api/* and /v1/* requests (value never shown)"},
-		"ROSE_OPS_KEYS_FILE": {"ROSE_OPS_KEYS_FILE", OpsKeysFile(), "Path to the ops API-key store (default ~/.rose/ops_keys.json)"},
+		"ROSE_OPS_KEYS_FILE": {"ROSE_OPS_KEYS_FILE", OpsKeysFile(), "Path to the ops API-key store (default ops_keys.json in the XDG config home)"},
 		"ROSE_REGISTRY_KEY":  {"ROSE_REGISTRY_KEY", RegistryKey(), "Key that signs registry token exchanges: \"identity\" (default) or \"registry\""},
 
 		// Informational
@@ -447,7 +444,7 @@ func Var(key string) string {
 	return strings.Trim(strings.TrimSpace(os.Getenv(key)), "\"'")
 }
 
-// serverConfigData holds the parsed fields from ~/.rose/server.json.
+// serverConfigData holds the parsed fields from the XDG config home's server.json.
 type serverConfigData struct {
 	DisableOllamaCloud bool `json:"disable_ollama_cloud,omitempty"`
 }
@@ -458,6 +455,15 @@ var (
 	serverCfg       serverConfigData
 )
 
+// ServerConfigPath returns the path of server.json in the XDG config home.
+func ServerConfigPath() (string, error) {
+	configHome, err := xdg.ConfigHome()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(configHome, "server.json"), nil
+}
+
 func loadServerConfig() {
 	serverCfgMu.RLock()
 	if serverCfgLoaded {
@@ -467,9 +473,7 @@ func loadServerConfig() {
 	serverCfgMu.RUnlock()
 
 	cfg := serverConfigData{}
-	home, err := os.UserHomeDir()
-	if err == nil {
-		path := filepath.Join(home, ".rose", "server.json")
+	if path, err := ServerConfigPath(); err == nil {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			if !errors.Is(err, os.ErrNotExist) {
@@ -495,7 +499,7 @@ func cachedServerConfig() serverConfigData {
 	return serverCfg
 }
 
-// ReloadServerConfig refreshes the cached ~/.rose/server.json settings.
+// ReloadServerConfig refreshes the cached server.json settings.
 func ReloadServerConfig() {
 	serverCfgMu.Lock()
 	serverCfgLoaded = false
@@ -507,7 +511,7 @@ func ReloadServerConfig() {
 
 // NoCloud returns true if Rose cloud features are disabled,
 // checking both the ROSE_NO_CLOUD environment variable and
-// the disable_ollama_cloud field in ~/.rose/server.json.
+// the disable_ollama_cloud field in server.json in the XDG config home.
 func NoCloud() bool {
 	if NoCloudEnv() {
 		return true

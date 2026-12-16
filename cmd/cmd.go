@@ -2508,14 +2508,14 @@ func NewCLI() *cobra.Command {
 
 	registryKeyCmd := &cobra.Command{
 		Use:   "registry-key",
-		Short: "Provision the dedicated registry key (~/.rose/registry_ed25519)",
+		Short: "Provision the dedicated registry key (registry_ed25519 in the XDG config home)",
 		Args:  cobra.ExactArgs(0),
 		RunE:  RegistryKeyHandler,
 	}
 
 	identityKeyCmd := &cobra.Command{
 		Use:   "identity-key",
-		Short: "Provision the identity key (~/.rose/id_ed25519)",
+		Short: "Provision the identity key (id_ed25519 in the XDG config home)",
 		Args:  cobra.ExactArgs(0),
 		RunE:  IdentityKeyHandler,
 	}

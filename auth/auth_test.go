@@ -28,10 +28,11 @@ func testHome(t *testing.T) string {
 	}
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
 	if err := os.Chmod(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(filepath.Join(home, ".rose"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(home, ".config", "rose"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return home
@@ -57,7 +58,7 @@ func writeTestSSHKey(t *testing.T, home string) (ed25519.PrivateKey, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(home, ".rose", defaultPrivateKey)
+	path := filepath.Join(home, ".config", "rose", defaultPrivateKey)
 	if err := os.WriteFile(path, pem.EncodeToMemory(block), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +190,7 @@ func TestClassicalKeyTypeIsEnforced(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(home, ".rose", defaultPrivateKey), pem.EncodeToMemory(block), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(home, ".config", "rose", defaultPrivateKey), pem.EncodeToMemory(block), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Sign(context.Background(), data); err == nil {

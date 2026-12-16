@@ -18,6 +18,7 @@ import (
 	"github.com/qompassai/rose/api"
 	"github.com/qompassai/rose/envconfig"
 	"github.com/qompassai/rose/format"
+	"github.com/qompassai/rose/internal/xdg"
 )
 
 const modelRecommendationsURL = "https://ollama.com/api/experimental/model-recommendations"
@@ -304,11 +305,11 @@ func (c *modelRecommendationsCache) persistSnapshot(recs []api.ModelRecommendati
 }
 
 func modelRecommendationsSnapshotPath() (string, error) {
-	home, err := os.UserHomeDir()
+	cacheHome, err := xdg.CacheHome()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(home, ".rose", "cache", "model-recommendations.json"), nil
+	return filepath.Join(cacheHome, "model-recommendations.json"), nil
 }
 
 func validateModelRecommendations(recs []api.ModelRecommendation) ([]api.ModelRecommendation, error) {

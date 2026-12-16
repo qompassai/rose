@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/qompassai/rose/internal/xdg"
 	"github.com/qompassai/rose/ml"
 	"github.com/qompassai/rose/version"
 )
@@ -175,17 +176,17 @@ type Store struct {
 	Dir string
 }
 
-// DefaultStoreDir is ~/.rose/tunings, beside rose's other per-user
-// state. ROSE_TUNING_DIR overrides it (tests use the override).
+// DefaultStoreDir is tunings/ in Rose's XDG data home.
+// ROSE_TUNING_DIR overrides it (tests use the override).
 func DefaultStoreDir() (string, error) {
 	if d := os.Getenv("ROSE_TUNING_DIR"); d != "" {
 		return d, nil
 	}
-	home, err := os.UserHomeDir()
+	dataHome, err := xdg.DataHome()
 	if err != nil {
-		return "", fmt.Errorf("locate home directory: %w", err)
+		return "", fmt.Errorf("locate data home: %w", err)
 	}
-	return filepath.Join(home, ".rose", "tunings"), nil
+	return filepath.Join(dataHome, "tunings"), nil
 }
 
 func (s Store) path(name string) (string, error) {
